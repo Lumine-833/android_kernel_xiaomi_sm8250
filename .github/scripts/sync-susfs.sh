@@ -3,11 +3,11 @@
 #
 #   MODE=check  report new upstream commits (create/update the tracking issue)
 #   MODE=apply  import the three core files, re-apply the 4.19 adaptations and
-#               open (or update) a draft pull request
+#               commit directly to the default branch
 #
 # Environment:
-#   GH_TOKEN        token used by gh (issues / pull requests)
-#   DEFAULT_BRANCH  branch the PR targets (default: los24.0-suki-susfs)
+#   GH_TOKEN        token used by gh (issues only)
+#   DEFAULT_BRANCH  branch to commit to (default: los24.0-suki-susfs)
 #   PIN_FILE        upstream pin file (default: .github/susfs-upstream)
 set -euo pipefail
 
@@ -75,7 +75,7 @@ if [ "$MODE" != "apply" ]; then
 		echo "$CHANGED"
 		echo '```'
 		echo ""
-		echo "在 Actions 中手动运行 **Sync SUSFS upstream**（mode=apply）可生成同步 PR。"
+		echo "在 Actions 中手动运行 **Sync SUSFS upstream**（mode=apply）可直接提交到 \`$DEFAULT_BRANCH\`。"
 	} > "$BODY"
 
 	gh label create susfs-sync --color 0e8a16 \
@@ -114,94 +114,25 @@ commit=$NEW
 version=$NEW_VER
 EOF
 
-if git diff --quiet -- fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h; then
-	# Only the pin moved (upstream touched other files); record it directly.
-	git add -f "$PIN_FILE"
-	git -c user.name="github-actions[bot]" \
-		-c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-		commit -m "SUSFS: record upstream pin $NEW_VER ($NEW)"
-	git push origin "HEAD:${DEFAULT_BRANCH}"
-	echo "sync: pin updated, no core changes"
-	exit 0
-fi
-
-BRANCH_NAME="susfs-sync/${NEW:0:8}"
-git checkout -B "$BRANCH_NAME"
 git add fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h
 git add -f "$PIN_FILE"
-git -c user.name="github-actions[bot]" \
-	-c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-	commit -m "SUSFS: sync upstream $NEW_VER ($NEW)"
-git push --force -u origin "$BRANCH_NAME"
 
-PR_BODY="$(mktemp)"
-{
-	echo "自动同步上游 \`simonpunk/susfs4ksu\`：\`$PIN\` → \`$NEW\` ($NEW_VER)"
-	echo ""
-	echo "### 上游提交"
-	echo '```'
-	echo "$COMMITS"
-	echo '```'
-	echo ""
-	echo "### 上游变更文件"
-	echo '```'
-	echo "$CHANGED"
-	echo '```'
-	echo ""
-	echo "### 已自动处理"
-	echo "- 复制 \`fs/susfs.c\`、\`include/linux/susfs.h\`、\`include/linux/susfs_def.h\`"
-	echo "- 重新应用 4.19 适配：fsnotify \`handle_event\`、\`kfree_rcu\` 空指针保护、\`susfs_def.h\` 头文件"
-	echo ""
-	echo "### 需要人工确认"
-	echo "- 上游若还改了其他内核文件（callsite），需要手动移植到本树"
-	echo "- 合入前请手动触发一次 **Build Kernel** 验证编译"
-} > "$PR_BODY"
-
-gh label create susfs-sync --color 0e8a16 \
-	--description "upstream SUSFS sync" --force >/dev/null 2>&1 || true
-
-PR_OK=0
-if gh pr view "$BRANCH_NAME" --json number >/dev/null 2>&1; then
-	gh pr comment "$BRANCH_NAME" --body "已更新到 \`$NEW\` ($NEW_VER)" >/dev/null || true
-	PR_OK=1
-elif gh pr create --draft --base "$DEFAULT_BRANCH" --head "$BRANCH_NAME" \
-	--title "SUSFS: sync upstream $NEW_VER" --label susfs-sync --body-file "$PR_BODY"; then
-	PR_OK=1
-fi
-
-if [ "$PR_OK" != "1" ]; then
-	# Repos created before 2023 need Settings -> Actions -> General ->
-	# "Allow GitHub Actions to create and approve pull requests". Until that
-	# is enabled, report the ready-made branch instead of failing the run.
-	echo "::warning::cannot create a pull request; reporting the branch in an issue"
-	REPO="${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}"
-	FALLBACK="$(mktemp)"
-	{
-		echo "上游 SUSFS 已同步到分支 \`$BRANCH_NAME\`，但 GitHub Actions 无权创建 PR。"
-		echo ""
-		echo "手动建 PR：https://github.com/${REPO}/compare/${DEFAULT_BRANCH}...${BRANCH_NAME}?expand=1"
-		echo ""
-		echo "或启用仓库 Settings → Actions → General → “Allow GitHub Actions to create and approve pull requests”。"
-		echo ""
-		echo "### 上游提交"
-		echo '```'
-		echo "$COMMITS"
-		echo '```'
-		echo ""
-		echo "### 上游变更文件"
-		echo '```'
-		echo "$CHANGED"
-		echo '```'
-	} > "$FALLBACK"
-	ISSUE="$(gh issue list --label susfs-sync --state open --limit 1 \
-		--json number --jq '.[0].number' 2>/dev/null || true)"
-	if [ -n "${ISSUE:-}" ] && [ "$ISSUE" != "null" ]; then
-		gh issue comment "$ISSUE" --body-file "$FALLBACK" >/dev/null
-	else
-		gh issue create --title "SUSFS 同步待建 PR（$NEW_VER）" \
-			--label susfs-sync --body-file "$FALLBACK" >/dev/null
-	fi
+if git diff --cached --quiet; then
+	echo "sync: nothing to commit"
 	exit 0
 fi
 
-echo "sync: PR updated for $NEW ($NEW_VER)"
+git -c user.name="github-actions[bot]" \
+	-c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+	commit -m "SUSFS: sync upstream $NEW_VER ($NEW)" \
+	-m "Upstream commits:" -m "$COMMITS"
+
+# The checkout is a few seconds old; if another commit landed meanwhile,
+# rebase on top and retry once instead of force-pushing over it.
+if ! git push origin "HEAD:${DEFAULT_BRANCH}"; then
+	echo "sync: push rejected, rebasing on ${DEFAULT_BRANCH} and retrying"
+	git pull --rebase origin "$DEFAULT_BRANCH"
+	git push origin "HEAD:${DEFAULT_BRANCH}"
+fi
+
+echo "sync: committed $NEW ($NEW_VER) to $DEFAULT_BRANCH"

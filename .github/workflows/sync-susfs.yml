@@ -1,11 +1,11 @@
 name: Sync SUSFS upstream
 # 手动同步 simonpunk/susfs4ksu 的 gki-android12-5.10 分支：
-#   mode=check 只报告到 issue；mode=apply 同步并创建草稿 PR
+#   mode=check 只报告到 issue；mode=apply 直接把改动提交到默认分支
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'check = 只检查并更新 issue；apply = 同步并创建 PR'
+        description: 'check = 只检查并更新 issue；apply = 直接提交到默认分支'
         required: true
         default: check
         type: choice
@@ -16,7 +16,6 @@ on:
 permissions:
   contents: write
   issues: write
-  pull-requests: write
 
 concurrency:
   group: sync-susfs
