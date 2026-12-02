@@ -159,11 +159,49 @@ PR_BODY="$(mktemp)"
 
 gh label create susfs-sync --color 0e8a16 \
 	--description "upstream SUSFS sync" --force >/dev/null 2>&1 || true
+
+PR_OK=0
 if gh pr view "$BRANCH_NAME" --json number >/dev/null 2>&1; then
 	gh pr comment "$BRANCH_NAME" --body "已更新到 \`$NEW\` ($NEW_VER)" >/dev/null || true
-else
-	gh pr create --draft --base "$DEFAULT_BRANCH" --head "$BRANCH_NAME" \
-		--title "SUSFS: sync upstream $NEW_VER" --label susfs-sync --body-file "$PR_BODY"
+	PR_OK=1
+elif gh pr create --draft --base "$DEFAULT_BRANCH" --head "$BRANCH_NAME" \
+	--title "SUSFS: sync upstream $NEW_VER" --label susfs-sync --body-file "$PR_BODY"; then
+	PR_OK=1
+fi
+
+if [ "$PR_OK" != "1" ]; then
+	# Repos created before 2023 need Settings -> Actions -> General ->
+	# "Allow GitHub Actions to create and approve pull requests". Until that
+	# is enabled, report the ready-made branch instead of failing the run.
+	echo "::warning::cannot create a pull request; reporting the branch in an issue"
+	REPO="${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}"
+	FALLBACK="$(mktemp)"
+	{
+		echo "上游 SUSFS 已同步到分支 \`$BRANCH_NAME\`，但 GitHub Actions 无权创建 PR。"
+		echo ""
+		echo "手动建 PR：https://github.com/${REPO}/compare/${DEFAULT_BRANCH}...${BRANCH_NAME}?expand=1"
+		echo ""
+		echo "或启用仓库 Settings → Actions → General → “Allow GitHub Actions to create and approve pull requests”。"
+		echo ""
+		echo "### 上游提交"
+		echo '```'
+		echo "$COMMITS"
+		echo '```'
+		echo ""
+		echo "### 上游变更文件"
+		echo '```'
+		echo "$CHANGED"
+		echo '```'
+	} > "$FALLBACK"
+	ISSUE="$(gh issue list --label susfs-sync --state open --limit 1 \
+		--json number --jq '.[0].number' 2>/dev/null || true)"
+	if [ -n "${ISSUE:-}" ] && [ "$ISSUE" != "null" ]; then
+		gh issue comment "$ISSUE" --body-file "$FALLBACK" >/dev/null
+	else
+		gh issue create --title "SUSFS 同步待建 PR（$NEW_VER）" \
+			--label susfs-sync --body-file "$FALLBACK" >/dev/null
+	fi
+	exit 0
 fi
 
 echo "sync: PR updated for $NEW ($NEW_VER)"
