@@ -116,7 +116,7 @@ EOF
 
 if git diff --quiet -- fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h; then
 	# Only the pin moved (upstream touched other files); record it directly.
-	git add "$PIN_FILE"
+	git add -f "$PIN_FILE"
 	git -c user.name="github-actions[bot]" \
 		-c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
 		commit -m "SUSFS: record upstream pin $NEW_VER ($NEW)"
@@ -127,7 +127,8 @@ fi
 
 BRANCH_NAME="susfs-sync/${NEW:0:8}"
 git checkout -B "$BRANCH_NAME"
-git add fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h "$PIN_FILE"
+git add fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h
+git add -f "$PIN_FILE"
 git -c user.name="github-actions[bot]" \
 	-c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
 	commit -m "SUSFS: sync upstream $NEW_VER ($NEW)"
