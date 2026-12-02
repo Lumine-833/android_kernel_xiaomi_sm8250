@@ -1,0 +1,44 @@
+name: Sync SUSFS upstream
+# 每周检查 simonpunk/susfs4ksu 的 gki-android12-5.10 分支：
+#   - 定时（周一 02:00 CST）：自动同步并创建草稿 PR
+#   - 手动：mode=check 只报告到 issue；mode=apply 同步并创建 PR
+on:
+  schedule:
+    - cron: '0 18 * * 0'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check = 只检查并更新 issue；apply = 同步并创建 PR'
+        required: true
+        default: check
+        type: choice
+        options:
+          - check
+          - apply
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: sync-susfs
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Sync upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'apply' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/scripts/sync-susfs.sh
