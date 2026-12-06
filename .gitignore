@@ -134,3 +134,8 @@ all.config
 
 # fetched Android config fragments
 kernel/configs/android-*.cfg
+
+# build_kernel.sh outputs
+/out
+/anykernel
+Kernel_*.zip

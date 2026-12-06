@@ -1,0 +1,151 @@
+name: Build Kernel (BakaSU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '设备代号（骁龙865/870机型）'
+        required: true
+        default: alioth
+        type: choice
+        options:
+          - alioth
+          - apollo
+          - cas
+          - dagu
+          - elish
+          - enuma
+          - lmi
+          - munch
+          - psyche
+          - thyme
+          - umi
+      fusebpf:
+        description: '启用 FUSE-BPF 内核直通'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-bakasu-${{ github.ref }}-${{ inputs.device }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ inputs.device }}-bakasu
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 6G
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache curl flex gawk git gperf \
+            libelf-dev libssl-dev libxml2-utils llvm lld lz4 lzop python3 \
+            python-is-python3 rsync unzip zip zlib1g-dev
+
+      - name: Set up Clang toolchain
+        run: |
+          mkdir -p "$HOME/toolchain"
+          if curl -fL --retry 3 -o "$RUNNER_TEMP/clang.tar.gz" \
+            https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz; then
+            tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$HOME/toolchain"
+          else
+            echo "prebuilt toolchain download failed, using distro clang"
+          fi
+          CLANG_BIN=""
+          for d in "$HOME/toolchain/bin" $(find "$HOME/toolchain" -maxdepth 3 -type d -name bin 2>/dev/null); do
+            if [ -x "$d/clang" ] && [ ! -d "$d/clang" ]; then
+              CLANG_BIN="$d"
+              break
+            fi
+          done
+          if [ -z "$CLANG_BIN" ]; then
+            echo "prebuilt toolchain unusable, falling back to distro clang"
+            sudo apt-get install -y clang lld llvm
+            CLANG_BIN="$(dirname "$(readlink -f "$(command -v clang)")")"
+          fi
+          echo "$CLANG_BIN" >> "$GITHUB_PATH"
+          "$CLANG_BIN/clang" --version
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ccache-bakasu-${{ inputs.device }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-bakasu-${{ inputs.device }}-
+            ccache-bakasu-
+
+      - name: Compile check BakaSU object
+        env:
+          ENABLE_FUSE_BPF: ${{ inputs.fusebpf }}
+        run: KSU_CHECK_ONLY=1 bash ./build_kernel.sh "${{ inputs.device }}" ksu
+
+      - name: Build kernel
+        env:
+          ENABLE_FUSE_BPF: ${{ inputs.fusebpf }}
+        run: bash ./build_kernel.sh "${{ inputs.device }}" ksu
+
+      - name: Show ccache statistics
+        if: always()
+        run: ccache -s || true
+
+      - name: Read build info
+        id: info
+        run: |
+          . ./.build_info
+          echo "device_model=$DEVICE_MODEL" >> "$GITHUB_OUTPUT"
+          echo "ksu_display=$KSU_DISPLAY" >> "$GITHUB_OUTPUT"
+          echo "build_time_tz=$BUILD_TIME_TZ" >> "$GITHUB_OUTPUT"
+          echo "features=$FEATURES" >> "$GITHUB_OUTPUT"
+          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          echo "zip_base=$ZIP_BASE" >> "$GITHUB_OUTPUT"
+          echo "md5=$MD5" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        run: |
+          {
+            echo "### ${{ steps.info.outputs.zip_base }}"
+            echo ""
+            echo "| 项目 | 内容 |"
+            echo "| --- | --- |"
+            echo "| 设备 | ${{ steps.info.outputs.device_model }} |"
+            echo "| Root 方案 | ${{ steps.info.outputs.ksu_display }} |"
+            echo "| 内核特征 | ${{ steps.info.outputs.features }} |"
+            echo "| 提交 | \`${{ github.sha }}\` |"
+            echo "| 构建时间 | ${{ steps.info.outputs.build_time_tz }} |"
+            echo "| MD5 | \`${{ steps.info.outputs.md5 }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload flashable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.info.outputs.zip_base }}
+          path: |
+            ${{ steps.info.outputs.zip_name }}
+            out/arch/arm64/boot/Image
+            out/System.map
+            out/.config
+          if-no-files-found: error
+          compression-level: 0
