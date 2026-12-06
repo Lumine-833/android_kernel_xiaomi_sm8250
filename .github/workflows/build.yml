@@ -50,6 +50,19 @@ jobs:
           fetch-depth: 1
           submodules: recursive
 
+      # actions/checkout passes --depth=1 down to "git submodule update", so the
+      # BakaSU submodule lands as a 1-commit shallow clone. BakaSU derives its
+      # version from "git rev-list --count HEAD" (30000 + count + 700), which
+      # then collapses to 30701 and never matches the manager build. Its own
+      # guard checks "$(KSU_SRC)/../.git/shallow", but for a submodule .git is a
+      # file, so that never fires. Deepen it here instead.
+      - name: Deepen BakaSU submodule
+        run: |
+          git -C BakaSU fetch --unshallow --tags origin 2>/dev/null \
+            || git -C BakaSU fetch --tags origin
+          echo "BakaSU commits: $(git -C BakaSU rev-list --count HEAD)"
+          echo "BakaSU tag:     $(git -C BakaSU describe --abbrev=0 --tags 2>/dev/null || echo none)"
+
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
