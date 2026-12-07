@@ -4,7 +4,10 @@ name: Sync BakaSU upstream
 #   mode=check  只检查，有更新就开/更新 issue（默认，可定时跑）
 #   mode=apply  移动 submodule 指针 → 跑编译检查 → 提交到当前分支
 #
-# 定时任务只在仓库默认分支生效；本工作流在非默认分支上需要手动触发。
+# 关于触发方式：GitHub 只认「默认分支上存在的 workflow」才能 workflow_dispatch，
+# 本分支还不是默认分支，所以下面额外挂了一条 push 触发通道 —— 改动
+# .github/bakasu-sync-trigger 这个文件即等于「跑一次 apply」。等本分支成为默认
+# 分支后，这条通道和 marker 文件都可以删掉，直接用手动触发。
 on:
   workflow_dispatch:
     inputs:
@@ -16,6 +19,9 @@ on:
         options:
           - check
           - apply
+  push:
+    paths:
+      - '.github/bakasu-sync-trigger'
   schedule:
     - cron: '0 20 * * *'   # 每天 20:00 UTC / 04:00 CST
 
@@ -41,7 +47,7 @@ jobs:
 
       # apply 模式要跑一次 KSU_CHECK_ONLY 编译，先把工具链准备好。
       - name: Install build dependencies
-        if: inputs.mode == 'apply'
+        if: github.event_name == 'push' || inputs.mode == 'apply'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -50,7 +56,7 @@ jobs:
             rsync unzip zip zlib1g-dev
 
       - name: Set up Clang toolchain
-        if: inputs.mode == 'apply'
+        if: github.event_name == 'push' || inputs.mode == 'apply'
         run: |
           mkdir -p "$HOME/toolchain"
           if curl -fL --retry 3 -o "$RUNNER_TEMP/clang.tar.gz" \
@@ -75,7 +81,7 @@ jobs:
       - name: Sync upstream
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MODE: ${{ inputs.mode || 'check' }}
+          MODE: ${{ github.event_name == 'push' && 'apply' || inputs.mode || 'check' }}
           DEFAULT_BRANCH: ${{ github.ref_name }}
           CHECK_DEVICE: alioth
         run: bash .github/scripts/sync-bakasu.sh
