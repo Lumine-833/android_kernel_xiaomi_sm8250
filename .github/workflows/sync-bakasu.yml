@@ -1,0 +1,81 @@
+name: Sync BakaSU upstream
+# 跟踪 Baka-SU/BakaSU 的 main 分支，并把 submodule 指针移过去。
+#
+#   mode=check  只检查，有更新就开/更新 issue（默认，可定时跑）
+#   mode=apply  移动 submodule 指针 → 跑编译检查 → 提交到当前分支
+#
+# 定时任务只在仓库默认分支生效；本工作流在非默认分支上需要手动触发。
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check = 只检查并更新 issue；apply = 提交到当前分支'
+        required: true
+        default: check
+        type: choice
+        options:
+          - check
+          - apply
+  schedule:
+    - cron: '0 20 * * *'   # 每天 20:00 UTC / 04:00 CST
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-bakasu
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      # apply 模式要跑一次 KSU_CHECK_ONLY 编译，先把工具链准备好。
+      - name: Install build dependencies
+        if: inputs.mode == 'apply'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential curl flex gawk git gperf libelf-dev \
+            libssl-dev llvm lld lz4 lzop python3 python-is-python3 \
+            rsync unzip zip zlib1g-dev
+
+      - name: Set up Clang toolchain
+        if: inputs.mode == 'apply'
+        run: |
+          mkdir -p "$HOME/toolchain"
+          if curl -fL --retry 3 -o "$RUNNER_TEMP/clang.tar.gz" \
+            https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz; then
+            tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$HOME/toolchain"
+          fi
+          CLANG_BIN=""
+          for d in "$HOME/toolchain/bin" $(find "$HOME/toolchain" -maxdepth 3 -type d -name bin 2>/dev/null); do
+            if [ -x "$d/clang" ] && [ ! -d "$d/clang" ]; then
+              CLANG_BIN="$d"
+              break
+            fi
+          done
+          if [ -z "$CLANG_BIN" ]; then
+            echo "prebuilt toolchain unusable, falling back to distro clang"
+            sudo apt-get install -y clang lld llvm
+            CLANG_BIN="$(dirname "$(readlink -f "$(command -v clang)")")"
+          fi
+          echo "$CLANG_BIN" >> "$GITHUB_PATH"
+          "$CLANG_BIN/clang" --version
+
+      - name: Sync upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: ${{ inputs.mode || 'check' }}
+          DEFAULT_BRANCH: ${{ github.ref_name }}
+          CHECK_DEVICE: alioth
+        run: bash .github/scripts/sync-bakasu.sh
