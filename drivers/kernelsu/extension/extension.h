@@ -2,9 +2,6 @@
 #ifndef __KSU_H_EXTENSION
 #define __KSU_H_EXTENSION
 
-#include <linux/types.h>
-#include <linux/mutex.h>
-#include <linux/errno.h>
 
 /*
  * An extension is a KernelSU subsystem richer than a single bit. Each

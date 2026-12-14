@@ -15,7 +15,6 @@
 #ifndef __KSU_H_EXTENSION_SUSFS
 #define __KSU_H_EXTENSION_SUSFS
 
-#include <linux/types.h>
 
 int ksu_extension_susfs_get(u32 extension_id, u64 *value);
 int ksu_extension_susfs_set(u32 extension_id, u64 value);

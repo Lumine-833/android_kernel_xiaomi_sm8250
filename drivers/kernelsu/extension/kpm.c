@@ -43,11 +43,7 @@
  *
  * The userspace ioctl entry point (ksu_extension_kpm_io) is unchanged.
  */
-#include <linux/errno.h>
-#include <linux/kernel.h>
-#include <linux/uaccess.h>
 
-#include "kpm/kpm.h"
 #include "kpm/bridge.h"
 
 int ksu_extension_kpm_get(u32 id, u64 *value)

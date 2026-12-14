@@ -1,33 +1,3 @@
-#include <linux/export.h>
-#include <linux/module.h>
-#include <linux/kernel.h>
-#include <linux/fs.h>
-#include <linux/kernfs.h>
-#include <linux/file.h>
-#include <linux/slab.h>
-#include <linux/vmalloc.h>
-#include <linux/uaccess.h>
-#include <linux/elf.h>
-#include <linux/kallsyms.h>
-#include <linux/version.h>
-#include <linux/list.h>
-#include <linux/spinlock.h>
-#include <linux/rcupdate.h>
-#include <asm/elf.h>
-#include <linux/vmalloc.h>
-#include <linux/mm.h>
-#include <linux/string.h>
-#include <asm/cacheflush.h>
-#include <linux/module.h>
-#include <linux/vmalloc.h>
-#include <linux/set_memory.h>
-#include <linux/version.h>
-#include <linux/export.h>
-#include <linux/slab.h>
-
-#include "kpm.h"
-#include "compact.h"
-
 static int sukisu_is_su_allow_uid(uid_t uid)
 {
 	return ksu_is_allow_uid_for_current(uid) ? 1 : 0;
@@ -50,13 +20,15 @@ static int sukisu_is_current_uid_manager(void)
 
 static uid_t sukisu_get_manager_uid(void)
 {
-	return ksu_manager_appid;
+	return READ_ONCE(ksu_manager_appid);
 }
 
 static void sukisu_set_manager_uid(uid_t uid, int force)
 {
-	if (force || ksu_manager_appid == -1)
-		ksu_manager_appid = uid;
+	// Legacy KPM entry point: modules may call this from arbitrary context, so it must not
+	// take the policy mutex. The in-tree paths go through ksu_set_manager_appid() instead.
+	if (force || READ_ONCE(ksu_manager_appid) == -1)
+		WRITE_ONCE(ksu_manager_appid, uid);
 }
 
 struct CompactAddressSymbol {

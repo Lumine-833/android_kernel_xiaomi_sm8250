@@ -18,13 +18,13 @@ config KSU_HACK_ARM64_BRANCH_LINK
 	default y if KSU = m
 	default n
 	help
-	  Attempts to provide sucompat by scanning kernel text and overwriting caller's
-	  branch insn ('b' or 'bl') directly to our hooks, bypassing trampoline overhead
-	  and CFI fuckups. Inspired by ARM64 optprobes.
+	  Opportunistically attempts to provide faster sucompat by scanning kernel text
+	  and overwriting caller's branch insn ('b' or 'bl') directly to our hooks,
+	  bypassing traditional trampoline overhead and CFI. Inspired by ARM64 optprobes.
 	  Successful patching relies on symbol stability, so hooking success will
 	  vary across different compliers, optimization, tweaks and backports.
 	  When patching fails, it keeps syscall table hook for the target symbol.
-	  Verified on 3.10 ~ 7.1. Recommended for 4.19+.
+	  Verified on 3.10 ~ 7.1. Recommended for 4.4+.
 
 config KSU_TAMPER_SYSCALL_TABLE
 	bool "tamper sys_call_table for sucompat + sys_reboot"
@@ -38,7 +38,7 @@ config KSU_TAMPER_SYSCALL_TABLE
 	  sys_faccessat, sys_newfstat_ret.
 	  As syscalls are called directly, it avoids indirect branch (blr) overhead and
 	  complies with Clang CFI.
-	  Verified on 3.0 ~ 7.1. Recommended for 3.0 ~ 4.14.
+	  Verified on 3.0 ~ 7.1.
 
 config KSU_DISABLE_32BIT_HOOKS
 	bool "disable 32-bit symbol hooking"
@@ -123,17 +123,17 @@ config KSU_HEURISTIC_IN_TREE_BUILD
 	depends on KSU
 	default y
 	help
-	  Note: if youre building out-of-tree, configure by editing ksu.c #defines instead.
+	  Note: if youre building out-of-tree, configure by editing core/init.c #defines instead.
 
 config KPM
     bool "Enable SukiSU KPM"
     depends on KSU && 64BIT
-    default n
+    default y
     help
       Enabling this option will activate the KPM feature of SukiSU.
       This option is suitable for scenarios where you need to force KPM to be enabled.
       but it may affect system stability.
-      KPM is only built on Linux 5.10 and newer. On older kernels this
+      KPM is only built on Linux 3.10 and newer. On older kernels this
       option is ignored and all KPM code is compiled out.
     select KALLSYMS
     select KALLSYMS_ALL

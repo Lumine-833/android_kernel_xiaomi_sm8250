@@ -11,8 +11,8 @@
  *
  */
 
-#ifndef __KSU_H_KERNEL_INCLUDES
-#define __KSU_H_KERNEL_INCLUDES
+#ifndef __KSU_H_PRELUDE
+#define __KSU_H_PRELUDE
 
 // gcc -std=gnu23 -dM -E -x c /dev/null
 // NOTE: gcc14 uses 202000L on -std=gnu23
@@ -33,7 +33,11 @@
 #endif // KSU_HAS_C23
 
 // common
+#include <linux/version.h>
 #include <asm/current.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 0, 0)
+#include <asm/ptrace.h>
+#endif
 #include <asm/syscall.h>
 #include <crypto/hash.h>
 /* generated/compile.h may be absent in single-target builds; include if possible */
@@ -55,6 +59,7 @@
 #include <linux/bitmap.h>
 #include <linux/cache.h>
 #include <linux/capability.h>
+#include <linux/clocksource.h>
 #include <linux/compat.h>
 #include <linux/compiler.h>
 #include <linux/cpumask.h>
@@ -74,6 +79,7 @@
 #include <linux/init_task.h>
 #include <linux/input.h>
 #include <linux/ioctl.h>
+#include <linux/jiffies.h>
 #include <linux/jump_label.h>
 #include <linux/kallsyms.h>
 #include <linux/kernel.h>
@@ -110,6 +116,8 @@
 #include <linux/seq_file.h>
 #include <linux/shmem_fs.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
+#include <linux/static_key.h>
 #include <linux/stddef.h>
 #include <linux/string.h>
 #include <linux/syscalls.h>
@@ -123,6 +131,19 @@
 #include <linux/vmalloc.h>
 #include <linux/ctype.h>
 
+// arm64-only CPU identification headers used by cpu_spoof
+#if defined(CONFIG_ARM64)
+#include <asm/cputype.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
+#include <asm/cpu.h>
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
+#include <asm/cpufeature.h>
+#include <vdso/datapage.h>
+#include <vdso/clocksource.h>
+#endif
+#endif
+
 #ifdef CONFIG_KSU_SUSFS
 #include <linux/susfs.h>
 #include <linux/susfs_def.h>
@@ -130,6 +151,23 @@
 #endif
 
 // versioned / conditional
+
+// KPM is built on 3.10+; only pull its headers in for that range.
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 10, 0)
+#include <linux/kprobes.h>
+#include <linux/netlink.h>
+#include <asm/ptrace.h>
+#include <../fs/mount.h>
+#endif
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+#include <linux/elf.h>
+#include <linux/kernfs.h>
+#include <linux/mm_types.h>
+#include <linux/set_memory.h>
+#include <asm/cacheflush.h>
+#include <asm/elf.h>
+#endif
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
 #include <linux/hex.h>
@@ -282,6 +320,25 @@ typedef typeof(nullptr) nullptr_t;
 		__scalar_type_to_expr_cases(long),		\
 		__scalar_type_to_expr_cases(long long),		\
 		default: (x)))
+#endif
+
+/**
+ * __overloaded
+ * - not a thing, just communicates intent, for annotation purposes
+ */
+#define __overloaded
+
+/**
+ * __overloadable
+ * now this is an actual thing, however, Clang only.
+ * this enables Cpp-like fn overloading (same fn names, compiler resolved)
+ * so you also get Cpp symbol mangling, c++filt is your friend.
+ * no gcc equivalent.
+ */
+#if defined(__clang__)
+#define __overloadable	__attribute__((overlodable))
+#else
+#define __overloadable
 #endif
 
 /**
@@ -517,6 +574,9 @@ static inline void kfree_byref(void *buf) { kfree(*(void **)buf); }
 #endif // CONFIG_KSU_NOPRINTK && !CONFIG_KSU_DEBUG
 
 // no ratelimit
+#ifdef pr_warn_ratelimited
+#undef pr_warn_ratelimited
+#endif
 #define pr_warn_ratelimited pr_warn
 
 /**
@@ -566,4 +626,4 @@ static inline void kfree_byref(void *buf) { kfree(*(void **)buf); }
 static_assert(1 == 0, "This codebase requires GCC 4.9 or newer.");
 #endif
 
-#endif // __KSU_H_KERNEL_INCLUDES
+#endif // __KSU_H_PRELUDE

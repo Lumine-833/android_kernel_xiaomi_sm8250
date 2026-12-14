@@ -90,21 +90,21 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
 	if (certificate_size > INT_MAX || certificate_size > (u64)(certificates_end - *pos))
 		return false;
 
-#define CERT_MAX_LENGTH 1024
 	if (certificate_size != expected_size)
 		return false;
 
-	if (certificate_size > CERT_MAX_LENGTH) {
-		pr_info("cert length overlimit\n");
+	if (certificate_size > KSU_APK_CERT_MAX_SIZE) {
+		pr_info("cert length overlimit: %u > %u\n", certificate_size,
+			KSU_APK_CERT_MAX_SIZE);
 		return false;
 	}
 
-	char *memory __offstack(CERT_MAX_LENGTH + SHA256_DIGEST_SIZE + SHA256_DIGEST_SIZE * 2 + 1);
+	char *memory __offstack(certificate_size + SHA256_DIGEST_SIZE + SHA256_DIGEST_SIZE * 2 + 1);
 	char *cert = memory;
 	if (!read_exact(fp, cert, certificate_size, pos, certificates_end))
 		return false;
 
-	unsigned char *digest = cert + CERT_MAX_LENGTH;
+	unsigned char *digest = cert + certificate_size;
 	if (ksu_sha256(cert, certificate_size, digest)) {
 		pr_info("sha256 error\n");
 		return false;

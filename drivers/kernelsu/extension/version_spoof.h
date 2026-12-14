@@ -2,7 +2,6 @@
 #ifndef __KSU_H_EXTENSION_VERSION_SPOOF
 #define __KSU_H_EXTENSION_VERSION_SPOOF
 
-#include <linux/types.h>
 
 int ksu_extension_version_spoof_io(u32 id, void __user *raw);
 int ksu_extension_version_spoof_wipe(u32 id);

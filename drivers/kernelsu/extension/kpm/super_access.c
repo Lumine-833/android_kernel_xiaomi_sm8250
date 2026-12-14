@@ -1,40 +1,3 @@
-#include <linux/export.h>
-#include <linux/module.h>
-#include <linux/kernel.h>
-#include <linux/fs.h>
-#include <linux/kernfs.h>
-#include <linux/file.h>
-#include <linux/slab.h>
-#include <linux/vmalloc.h>
-#include <linux/uaccess.h>
-#include <linux/elf.h>
-#include <linux/kallsyms.h>
-#include <linux/version.h>
-#include <linux/list.h>
-#include <linux/spinlock.h>
-#include <linux/rcupdate.h>
-#include <asm/elf.h>
-#include <linux/vmalloc.h>
-#include <linux/mm.h>
-#include <linux/string.h>
-#include <asm/cacheflush.h>
-#include <linux/module.h>
-#include <linux/vmalloc.h>
-#include <linux/set_memory.h>
-#include <linux/version.h>
-#include <linux/export.h>
-#include <linux/slab.h>
-#include <linux/types.h>
-#include <linux/stddef.h>
-#include <linux/mount.h>
-#include <linux/kprobes.h>
-#include <linux/mm_types.h>
-#include <linux/netlink.h>
-#include <linux/sched.h>
-#include <../fs/mount.h>
-#include "kpm.h"
-#include "compact.h"
-
 struct DynamicStructMember {
     const char *name;
     size_t size;
@@ -83,13 +46,17 @@ DEFINE_MEMBER(vfsmount, mnt_flags)
 DYNAMIC_STRUCT_END(vfsmount)
 
 DYNAMIC_STRUCT_BEGIN(mnt_namespace)
+#ifdef KSU_MNT_NS_HAS_NS
 DEFINE_MEMBER(mnt_namespace, ns)
+#endif
 DEFINE_MEMBER(mnt_namespace, root)
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0)
+#ifdef KSU_MNT_NS_HAS_SEQ
 DEFINE_MEMBER(mnt_namespace, seq)
 #endif
+#ifdef KSU_MNT_NS_HAS_MOUNTS
 DEFINE_MEMBER(mnt_namespace, mounts)
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)
+#endif
+#ifdef KSU_MNT_NS_HAS_COUNT
 DEFINE_MEMBER(mnt_namespace, count)
 #endif
 DYNAMIC_STRUCT_END(mnt_namespace)
@@ -101,7 +68,7 @@ DEFINE_MEMBER(kprobe, symbol_name)
 DEFINE_MEMBER(kprobe, offset)
 DEFINE_MEMBER(kprobe, pre_handler)
 DEFINE_MEMBER(kprobe, post_handler)
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)
+#ifdef KSU_KPROBE_HAS_FAULT_HANDLER
 DEFINE_MEMBER(kprobe, fault_handler)
 #endif
 DEFINE_MEMBER(kprobe, flags)
@@ -125,7 +92,9 @@ DYNAMIC_STRUCT_END(vm_area_struct)
 DYNAMIC_STRUCT_BEGIN(vm_operations_struct)
 DEFINE_MEMBER(vm_operations_struct, open)
 DEFINE_MEMBER(vm_operations_struct, close)
+#ifdef KSU_VM_OPS_HAS_NAME
 DEFINE_MEMBER(vm_operations_struct, name)
+#endif
 DEFINE_MEMBER(vm_operations_struct, access)
 DYNAMIC_STRUCT_END(vm_operations_struct)
 
@@ -137,7 +106,9 @@ DEFINE_MEMBER(netlink_kernel_cfg, input)
 DEFINE_MEMBER(netlink_kernel_cfg, cb_mutex)
 #endif
 DEFINE_MEMBER(netlink_kernel_cfg, bind)
+#ifdef KSU_NETLINK_CFG_HAS_UNBIND
 DEFINE_MEMBER(netlink_kernel_cfg, unbind)
+#endif
 #ifdef KSU_NETLINK_CFG_HAS_COMPARE
 DEFINE_MEMBER(netlink_kernel_cfg, compare)
 #endif
@@ -153,16 +124,23 @@ DEFINE_MEMBER(task_struct, parent)
 DEFINE_MEMBER(task_struct, group_leader)
 DEFINE_MEMBER(task_struct, mm)
 DEFINE_MEMBER(task_struct, active_mm)
+#ifdef KSU_TASK_HAS_THREAD_PID
 DEFINE_MEMBER(task_struct, thread_pid)
+#else
+/* 3.10 - 4.14 keep the PIDTYPE pid links in task_struct::pids. */
+DEFINE_MEMBER(task_struct, pids)
+#endif
 DEFINE_MEMBER(task_struct, files)
+#ifdef KSU_TASK_HAS_SECCOMP
 DEFINE_MEMBER(task_struct, seccomp)
+#endif
 #ifdef CONFIG_THREAD_INFO_IN_TASK
 DEFINE_MEMBER(task_struct, thread_info)
 #endif
 #ifdef CONFIG_CGROUPS
 DEFINE_MEMBER(task_struct, cgroups)
 #endif
-#ifdef CONFIG_SECURITY
+#ifdef KSU_TASK_HAS_SECURITY
 DEFINE_MEMBER(task_struct, security)
 #endif
 DEFINE_MEMBER(task_struct, thread)

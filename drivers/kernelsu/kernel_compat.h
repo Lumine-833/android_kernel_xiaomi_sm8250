@@ -14,12 +14,18 @@
 #ifndef __KSU_H_KERNEL_COMPAT
 #define __KSU_H_KERNEL_COMPAT
 
+/* 3.10 compat: get_random_u32() only exists since 4.11 */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 11, 0) && !defined(get_random_u32)
+#include <linux/random.h>
+#define get_random_u32() ((u32)get_random_int())
+#endif
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION (4, 18, 0)
-#include "external/linux_overflow.h"
+#include "compat/linux_overflow.h"
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION (3, 9, 0)
-#include "external/linux_hashtable.h"
+#include "compat/linux_hashtable.h"
 #endif
 
 #ifndef READ_ONCE
@@ -28,6 +34,11 @@
 
 #ifndef WRITE_ONCE
 #define WRITE_ONCE(x, y) (*(volatile typeof(x) __may_alias *)&(x) = (typeof(x) __may_alias)(y))
+#endif
+
+/* 3.10/4.4 do not provide u64_to_user_ptr(); KPM uses the 64-bit handle ABI. */
+#ifndef u64_to_user_ptr
+#define u64_to_user_ptr(x) ((void __user *)(uintptr_t)(x))
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 14, 0) && !defined(smp_store_release)
@@ -79,6 +90,8 @@ static void ksu_kvfree(const void *buf)
 		kfree(buf);
 }
 #define kvfree ksu_kvfree
+/* kvzalloc landed together with kvmalloc in 4.12; reuse the fallback above. */
+#define kvzalloc(size, flags) kvmalloc((size), (flags) | __GFP_ZERO)
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 18, 0)
@@ -257,7 +270,7 @@ old_fn:; // old type: struct file * dentry_open(struct dentry *, struct vfsmount
 	 * old dentry_open consumes a reference regardless of failure or success (dput/mntput)
 	 * we have take one before calling it, else it releases caller's reference. see nameidata_to_filp
 	 */
-	path_get((struct path *)path); // unqual
+	path_get((void *)path); // unqual
 	return fn_old((*path).dentry, (*path).mnt, flags, cred);
 }
 #define dentry_open ksu_dentry_open
@@ -352,15 +365,13 @@ struct ksu_static_key_true_false { struct static_key key; };
 #endif
 
 /*
- * KPM (extension/kpm) upstream gate is 5.10+, but its sources already carry
- * <5.0 / <5.15 / <6.18 compat branches and 4.19 provides set_memory.h, so
- * lower the gate to 4.19 for this kona tree. The code is therefore built on
- * 4.19+ regardless of CONFIG_KPM; CONFIG_KPM only selects KALLSYMS/KALLSYMS_ALL
- * and decides whether the KPM sticky interface reports itself available.
- * CPU spoof is not gated: cpu_spoof.c selects the kernel ABI it needs per
- * version and works back to 3.4.
+ * KPM (extension/kpm) relies on kernel interfaces that are supported from
+ * 3.10 onwards.  Compile its call sites out below that, regardless of
+ * CONFIG_KPM, so older trees never pull in its headers, code or runtime
+ * hooks.  CPU spoof is not gated: cpu_spoof.c selects the kernel ABI it needs
+ * per version and works back to 3.4.
  */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 10, 0)
 #define KSU_CAN_USE_KPM
 #endif
 
@@ -451,6 +462,18 @@ static char *ksu_strchrnul(const char *s, int c)
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 0, 0)
 #define d_is_reg(dentry)	S_ISREG((dentry)->d_inode->i_mode)
 #define d_inode(dentry)		((dentry)->d_inode)
+#endif
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION (5, 16, 0)
+static inline struct file *anon_inode_getfile_unqual(const char *name,
+				const struct file_operations *fops,
+				void *priv, int flags)
+{
+	// mostly an issue on 3.x/4.x with strict compilers, but this is actually < 5.16 
+	// using a function rather than chained macros keeps type-checking
+	return anon_inode_getfile(name, (void *)fops, priv, flags);
+}
+#define anon_inode_getfile(name, fops, priv, flags) anon_inode_getfile_unqual(name, fops, priv, flags)
 #endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 13, 0) && !defined(replace_fops)

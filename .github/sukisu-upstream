@@ -1,5 +1,5 @@
 url=https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git
 branch=builtin
-commit=491bfc9dda39d6cdd7aa4876a2f081e9acba881b
-version=builtin-new-snapshot
+commit=5803ed42d1076c18fd4a9a2f8affa24a5fd0876a
+version=v3.0.0-r1
 api=https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU

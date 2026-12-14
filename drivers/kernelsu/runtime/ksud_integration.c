@@ -673,7 +673,19 @@ static int vol_detector_connect(struct input_handler *handler, struct input_dev 
 
 	handle->dev = dev;
 	handle->handler = handler;
-	handle->name = "ksu_handle_input";
+	/*
+	 * Never use a module specific name here.  input_devices_seq_show()
+	 * prints handle->name in the "H: Handlers=" line of
+	 * /proc/bus/input/devices for every handle on the device, and
+	 * input_handlers_seq_show() prints handler->name for every entry of
+	 * /proc/bus/input/handlers.  Both files are world readable, so a name
+	 * like "ksu_handle_input"/"ksu" handed any app a direct KSU marker.
+	 *
+	 * "kbd" is the name the in-kernel VT keyboard handler uses for its own
+	 * handle and handler; it is the only stock name that legitimately sits
+	 * on a key-only device, so the extra entry does not identify us.
+	 */
+	handle->name = "kbd";
 
 	error = input_register_handle(handle);
 	if (error)
@@ -722,7 +734,8 @@ static struct input_handler vol_detector_handler = {
         .event =	vol_detector_event,
         .connect =	vol_detector_connect,
         .disconnect =	vol_detector_disconnect,
-        .name =		"ksu",
+        /* see vol_detector_connect(): must not name the module */
+        .name =		"kbd",
         .id_table =	vol_detector_ids,
 };
 

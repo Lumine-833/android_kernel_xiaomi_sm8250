@@ -53,19 +53,42 @@ static __always_inline int ksu_hide_setprocattr_inline(const char *name, void *v
 	if (!name)
 		return 0;
 
-	constexpr char c[] = "current";
-	if (!!memcmp_inline(name, c, sizeof(c)))
-		return 0;
-
+	/*
+	 * stock selinux_setprocattr() parses the value as a context for every
+	 * attribute it knows, not only for "current": exec, fscreate,
+	 * keycreate and sockcreate all go through security_context_to_sid().
+	 * Restricting the filter to "current" left attr/exec as a binary
+	 * existence oracle - writing u:r:ksu:s0 there succeeds (the SID is
+	 * cached in tsec->exec_sid) while an unknown type fails with EINVAL.
+	 * The filter rewrites nothing unless a hidden type is present, so
+	 * ordinary domain transitions are unaffected.
+	 */
 	char *str = (char *)value;
 	if (!str || !str[0])
 		return 0;
 
-	if (!ksu_should_destroy_context(str, size))
+#ifndef CONFIG_KSU_SUSFS
+	/*
+	 * A leading newline makes stock selinux_setprocattr() skip context
+	 * parsing and reach the sid == 0 abort after prepare_creds().  Paired
+	 * attr/current timing probes use that branch as their B payload while
+	 * A is an invalid type that goes through security_context_to_sid().
+	 * The two stock branches do not have the same cost, so pad the
+	 * newline-prefixed branch, which cannot succeed, to keep the pair from
+	 * exposing a stable A-slower direction.
+	 *
+	 * Skip this on the SUSFS inline path: SUSFS owns the setprocattr
+	 * dispatch there and this pad is not part of its stock-equivalence
+	 * contract.
+	 */
+	if (str[0] == '\n') {
+		udelay(2);
 		return 0;
-	
-	pr_info("selinux_hide: setprocattr: destroy: %.*s\n", size, str);
-	str[1] = ';';
+	}
+#endif
+
+	if (!ksu_hide_filter(str, size, KSU_HIDE_QUERY_LABEL, true))
+		return 0;
 
 	return 0;
 }
@@ -98,24 +121,8 @@ static __always_inline int ksu_hide_setxattr_inline(const char *name, void *valu
 	if (!str || !str[0])
 		return 0;
 
-	if (!ksu_should_destroy_context(str, size))
+	if (!ksu_hide_filter(str, size, KSU_HIDE_QUERY_LABEL, true))
 		return 0;
-
- // this is wrong, this just fucks up ratelimit, rethink later, also better to catch in userspace
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 5, 0) && defined(CONFIG_AUDIT)
-	for (int i = 0; i < 16; i++) {
-		struct audit_buffer *ab = audit_log_start(audit_context(), GFP_ATOMIC, AUDIT_SELINUX_ERR);
-		if (!i) {
-			audit_log_format(ab, "op=setxattr invalid_context=");
-			audit_log_n_untrustedstring(ab, str, size);
-		} else
-			audit_log_format(ab, "");
-		audit_log_end(ab);
-	}
-#endif
-	// destroy
-	pr_info("selinux_hide: inode_setxattr: destroy: %.*s\n", size, str);
-	str[1] = ';';
 
 	return 0;
 }
@@ -124,6 +131,11 @@ static __always_inline int ksu_hide_setxattr_inline(const char *name, void *valu
 static ssize_t (*selinux_transaction_write_fn)(struct file *file, const char __user *buf, size_t size, loff_t *pos) __read_mostly = nullptr;
 static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const char __user *buf, size_t size, loff_t *pos)
 {
+	bool hidden = false;
+	char *kbuf = NULL;
+	enum ksu_hide_query_mode mode;
+	const char *name = file->f_path.dentry->d_name.name;
+
 	if (unlikely(!ksu_selinux_hide_enabled))
 		goto skip_destroy;
 
@@ -133,48 +145,152 @@ static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const ch
 	if (current_uid().val < 10000)
 		goto skip_destroy;
 
-#define SEL_CONTEXT 5
-#define SEL_ACCESS 6
-	ino_t ino = file_inode(file)->i_ino;
-	if (ino != SEL_CONTEXT && ino != SEL_ACCESS)
+	if (!strcmp(name, "context"))
+		/* Full label before the first NUL; SUSFS replaces this handler. */
+		mode = KSU_HIDE_QUERY_LABEL_STRICT;
+	else if (!strcmp(name, "access"))
+		mode = KSU_HIDE_QUERY_ACCESS;
+	else if (!strcmp(name, "create") || !strcmp(name, "relabel") ||
+		 !strcmp(name, "user") || !strcmp(name, "member"))
+		mode = KSU_HIDE_QUERY_PAIR;
+	else
 		goto skip_destroy;
 
-	// two cachelines
-	char kbuf[128];
-	size_t len = (size < 128) ? size : 127;
-
-	if (!!copy_from_user(kbuf, buf, len))
+	if (!size || size > SIMPLE_TRANSACTION_LIMIT - 1)
 		goto skip_destroy;
 
-	kbuf[len] = '\0';
-	if (ksu_should_destroy_context(kbuf, len)) {
-		pr_info("selinux_hide: selinux_transaction_write: destroy: %s \n", kbuf);
-		buf = (const char __user *)current->mm->start_stack;
+	kbuf = kmalloc(size + 1, GFP_KERNEL);
+	if (!kbuf)
+		goto skip_destroy;
+
+	if (copy_from_user(kbuf, buf, size)) {
+		kfree(kbuf);
+		kbuf = NULL;
+		goto skip_destroy;
+	}
+	kbuf[size] = '\0';
+	hidden = ksu_hide_filter(kbuf, size, mode, true);
+
+	/*
+	 * Run the stock write even when the query is hidden: it consumes the
+	 * fd transaction and installs the stock error/read state before we
+	 * turn the result into the same -EINVAL a stock invalid query returns.
+	 * Returning before this call is what the same-fd reuse probe detects.
+	 */
+	ssize_t ret = selinux_transaction_write_fn(file, buf, size, pos);
+	if (hidden && ret > 0) {
+		struct simple_transaction_argresp *ar = file->private_data;
+
+		if (ar) {
+			ar->size = 0;
+			ar->data[0] = '\0';
+		}
+		ret = -EINVAL;
 	}
 
-	ssize_t ret = selinux_transaction_write_fn(file, buf, size, pos);
-	if (!(ret > 0))
-		return ret;
+	/*
+	 * Keep the cached policy epoch at the initial reload value for non-hidden
+	 * access queries too.  DirtySepolicy compares access.seqno with the legacy
+	 * initial status counters; a real non-initial epoch (avdSeqNo=5) makes the
+	 * fake status page look inconsistent.
+	 */
+	if (ret > 0 && mode == KSU_HIDE_QUERY_ACCESS) {
+		struct simple_transaction_argresp *ar = file->private_data;
+		uint32_t avd_allowed, ff, avd_auditallow, avd_auditdeny, avd_seqno, avd_flags;
 
-	if (ino != SEL_ACCESS)
-		return ret;
+		if (ar &&
+		    sscanf(ar->data, "%x %x %x %x %u %x",
+			   &avd_allowed, &ff, &avd_auditallow, &avd_auditdeny,
+			   &avd_seqno, &avd_flags) == 6) {
+			avd_seqno = 1;
+			ar->size = scnprintf(ar->data, SIMPLE_TRANSACTION_LIMIT,
+					     "%x %x %x %x %u %x",
+					     avd_allowed, ff, avd_auditallow,
+					     avd_auditdeny, avd_seqno, avd_flags);
+		}
+	}
 
-	// simple_transaction_get()
-	struct simple_transaction_argresp *ar = file->private_data;
-	if (!ar)
-		return ret;
-
-	uint32_t avd_allowed, ff, avd_auditallow, avd_auditdeny, avd_seqno, avd_flags;
-	if (sscanf(ar->data, "%x %x %x %x %u %x", &avd_allowed, &ff, &avd_auditallow, &avd_auditdeny, &avd_seqno, &avd_flags) != 6)
-		return ret;
-
-	avd_seqno = 1; // simple_transaction_set()
-	ar->size = scnprintf(ar->data, SIMPLE_TRANSACTION_LIMIT, "%x %x %x %x %u %x", avd_allowed, ff, avd_auditallow, avd_auditdeny, avd_seqno, avd_flags);
-
+	kfree(kbuf);
 	return ret;
 
 skip_destroy:
+	kfree(kbuf);
 	return selinux_transaction_write_fn(file, buf, size, pos);
+}
+
+static ssize_t (*sel_write_validatetrans_fn)(struct file *file,
+					     const char __user *buf,
+					     size_t count, loff_t *pos)
+	__read_mostly = nullptr;
+
+/*
+ * /validatetrans is a direct write, not a transaction: it parses old, new,
+ * class and task, then resolves the three contexts.  It is another context
+ * oracle, so call the stock handler first (permission and error behaviour),
+ * then turn a recognized hidden transition into the same -EINVAL an absent
+ * context produces.  A permission denial stays -EACCES.
+ */
+static __nocfi ssize_t ksu_sel_write_validatetrans(struct file *file,
+						   const char __user *buf,
+						   size_t count, loff_t *pos)
+{
+	ssize_t ret = sel_write_validatetrans_fn(file, buf, count, pos);
+	char *kbuf;
+	bool hidden;
+
+	if (!ksu_selinux_hide_enabled)
+		return ret;
+
+	if (!ksu_is_seccomp_enabled())
+		return ret;
+
+	if (current_uid().val < 10000)
+		return ret;
+
+	if (!count || count >= PAGE_SIZE)
+		return ret;
+
+	kbuf = kmalloc(count + 1, GFP_KERNEL);
+	if (!kbuf)
+		return ret;
+
+	if (copy_from_user(kbuf, buf, count)) {
+		kfree(kbuf);
+		return ret;
+	}
+	kbuf[count] = '\0';
+	hidden = ksu_hide_filter(kbuf, count, KSU_HIDE_QUERY_TRANS, true);
+	kfree(kbuf);
+
+	if (hidden && (ret > 0 || ret == -EPERM))
+		ret = -EINVAL;
+
+	return ret;
+}
+
+static void ksu_init_hook_validatetrans_write(void)
+{
+	struct path path;
+	const char *selinux_validatetrans = "/sys/fs/selinux/validatetrans";
+
+	int error = kern_path(selinux_validatetrans, LOOKUP_FOLLOW, &path);
+	if (error)
+		return;
+
+	if (!path.dentry || !d_inode(path.dentry))
+		goto bail_out;
+
+	struct file_operations *fops = (struct file_operations *)d_inode(path.dentry)->i_fop;
+	if (!fops || !fops->write)
+		goto bail_out;
+
+	sel_write_validatetrans_fn = fops->write;
+	int ret = patch_ro_slot((uintptr_t)&fops->write,
+				(uintptr_t)ksu_sel_write_validatetrans);
+	pr_info("selinux_hide: validatetrans->write hijack ret: %d\n", ret);
+
+bail_out:
+	path_put(&path);
 }
 
 static void ksu_init_hook_transaction_ops_write()
@@ -216,9 +332,43 @@ bail_out:
 // sel_open_handle_status hijack
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)
 extern struct selinux_state selinux_state;
+#endif
+
+#ifdef MODULE
+/*
+ * selinux_kernel_status_page() lost its export on android17 GKI, so the
+ * module build cannot reference it directly (modpost: undefined!).  Resolve
+ * it through kallsyms on first use and skip the status page spoof when the
+ * symbol is unavailable, instead of failing the whole selinux_hide feature.
+ */
+static ksu_selinux_status_page_fn ksu_selinux_status_page __read_mostly = nullptr;
+static bool ksu_selinux_status_page_missing __read_mostly = false;
+
+static struct page *ksu_selinux_kernel_status_page(void)
+{
+	if (!ksu_selinux_status_page) {
+		ksu_selinux_status_page = (ksu_selinux_status_page_fn)
+			find_kernel_symbol_exact("selinux_kernel_status_page");
+		if (!ksu_selinux_status_page && !ksu_selinux_status_page_missing) {
+			ksu_selinux_status_page_missing = true;
+			pr_warn("selinux_hide: selinux_kernel_status_page not found, status spoof disabled\n");
+		}
+	}
+	if (unlikely(!ksu_selinux_status_page))
+		return nullptr;
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)
+	return ksu_selinux_status_page(&selinux_state);
+#else
+	return ksu_selinux_status_page();
+#endif
+}
+#else
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)
 #define ksu_selinux_kernel_status_page() selinux_kernel_status_page(&selinux_state)
 #else
 #define ksu_selinux_kernel_status_page() selinux_kernel_status_page()
+#endif
 #endif
 
 static struct page *ksu_fake_status_page __read_mostly = nullptr;
@@ -258,9 +408,10 @@ static int ksu_prepare_fake_status_page()
 
 #ifdef CONFIG_KSU_SUSFS
 /*
- * The SUSFS kernel patch handles /sys/fs/selinux/{status,context,access}
- * and selinux_setprocattr() in the kernel source when
- * ksu_selinux_hide_running is set. It needs these exact symbols.
+ * SUSFS owns /status, /context, /access and selinux_setprocattr() in
+ * security/selinux.  KSU does not edit those sources: when
+ * ksu_selinux_hide_running is set, selinux_hide_susfs.c installs a runtime
+ * transaction_ops.write wrapper and a /validatetrans write wrapper.
  *
  * fake_status_initialize_key ABI by version (3.4 - 5.4 ARM64):
  *   >= 4.3 : extern struct static_key_false fake_status_initialize_key;
@@ -360,16 +511,9 @@ static int ksu_selinux_hide_init_thread(void *data)
 {
 	set_user_nice(current, 19); // low prio
 
-wait_start:
-	// in input hook got turned off means we have ksud!
-	if (!*(volatile bool *)&ksu_input_hook)
-		goto init_hooks;
+	if (*(volatile bool *)&ksu_vfs_read_hook)
+		msleep(1000);
 
-	msleep(5000);
-
-	goto wait_start;
-
-init_hooks:; // apply_kernelsu_rules_fn
 	const char *ksu_domain_args[] = { KERNEL_SU_DOMAIN, NULL };
 	ksu_add_shit_to_list(KSU_SEPOLICY_CMD_TYPE, ksu_domain_args);
 
@@ -396,8 +540,13 @@ try_again:
 	goto try_again;
 
 page_ok:
+#if defined(KSU_HAS_ARM64_SELINUX_HIDE)
 #ifdef CONFIG_KSU_SUSFS
-	// the kernel patch serves fake_status itself, no fops hijack needed
+	/*
+	 * SUSFS still owns fake status.  Reattach the runtime selinuxfs
+	 * transaction hook: SUSFS replaces write_op[], not transaction_ops.write,
+	 * so this wrapper sees every request before SUSFS' copied handlers.
+	 */
 	initialize_fake_status();
 	if (fake_status) {
 		if (ksu_fake_status_init_pending())
@@ -407,14 +556,22 @@ page_ok:
 	} else {
 		pr_warn("selinux_hide: fake status not ready, SUSFS status spoof disabled\n");
 	}
+	ksu_susfs_selinux_hide_init();
+#else
+	init_arm64_selinux_hide();
+#endif
 #else
 	ksu_init_hook_sel_handle_status_ops_open();
 	ksu_init_hook_transaction_ops_write();
 #endif
 
+#ifndef CONFIG_KSU_SUSFS
+	ksu_init_hook_validatetrans_write();
+#endif
+
 	// selinux_setprocattr hook init is on lsm.
 	
-	// downstream/slow_avc_audit_defs.h
+	// feature/avc_audit.h
 	ksu_init_slow_avc_audit_hook();
 
 	return 0;

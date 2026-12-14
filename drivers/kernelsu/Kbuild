@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# SukiSU kernel module -- unity build (single translation unit).
+# Every source fragment is folded into core/init.c; core/unity.h lists the
+# include order. kbuild reads this file for in-tree and M= builds alike.
+# kernel/Makefile only wraps the manual targets.
+#
+# Build configuration lives in kernel/kbuild-config/*.mk:
+#   version.mk  - build identity, kernel version/type, hook mode banner
+#   kpm.mk      - KPM gate and KPM structure probes
+#   manager.mk  - manager package/signature constants
+#   compat.mk   - kernel API compatibility probes
+#   cflags.mk   - compiler flags for the unity object
+#   susfs.mk    - SUSFS banner/version detection
+
+# NOTE: unity build. single unit.
+
+obj-$(CONFIG_KSU) := kernelsu.o
+kernelsu-y := core/init.o
+
+CFLAGS_core/init.o += -I$(srctree)/security/selinux -I$(srctree)/security/selinux/include
+CFLAGS_core/init.o += -I$(objtree)/security/selinux
+
+MDIR := $(realpath $(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+KSU_KBUILD_DIR := $(MDIR)/kbuild-config
+
+# Includes in the unity manifest are written relative to kernel/.
+CFLAGS_core/init.o += -I$(MDIR) -I$(MDIR)/include
+
+$(info -- MDIR: $(MDIR))
+
+include $(KSU_KBUILD_DIR)/version.mk
+include $(KSU_KBUILD_DIR)/kpm.mk
+include $(KSU_KBUILD_DIR)/manager.mk
+include $(KSU_KBUILD_DIR)/compat.mk
+include $(KSU_KBUILD_DIR)/cflags.mk
+include $(KSU_KBUILD_DIR)/susfs.mk
+
+# kbuild before 5.4 keys per-file flags by basename only; keep both spellings
+# in sync so either kbuild version sees the same flags for core/init.o.
+CFLAGS_init.o = $(CFLAGS_core/init.o)
+CFLAGS_REMOVE_init.o = $(CFLAGS_REMOVE_core/init.o)

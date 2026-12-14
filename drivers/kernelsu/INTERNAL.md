@@ -1,4 +1,43 @@
 # Quirks / Adaptations
+
+## layout
+
+The tree follows the main branch's `kernel/` layout:
+
+- `core/` — module entry. `core/init.c` is the single translation unit,
+  `core/unity.h` lists every included header and source in build order,
+  `core/boot.c` holds feature registration and build info, and
+  `core/module.c` holds the LKM entry plus module metadata.
+- `include/` — shared headers (`arch.h`, `klog.h`, `ksu.h`, `util.h`,
+  `prelude.h`); `include/uapi` is a symlink to the repo-root `uapi/`.
+- `compat/` — backported kernel headers for old kernels
+  (`linux_hashtable.h`, `linux_overflow.h`).
+- `external/` — vendored third-party code (`chibihash64.h`).
+- `hook/` — hooking. `lsm/` holds the version-specific LSM backends
+  (`static.c`, `list.c`, `ultralegacy.c`, `manual.c` plus the arm32
+  `ultralegacy_port.h`), `arm/` and `arm64/` hold the arch-specific
+  syscall-table and branch-link backends, and the shared plumbing lives
+  directly in `hook/` (`kprobes.h`, `syscall_table.h`, `vmap_patch.h`,
+  `setuid_hook.c`).
+- `infra/` — generic plumbing (event queue, file wrapper, mount ns,
+  `kallsyms.h`).
+- `feature/` — user-visible features and their toggles, including the
+  AVC audit helpers (`avc_audit.h`, `avc_audit_port.h`) and
+  `hosts_redirect.h`.
+- `manager/`, `policy/` — manager identity/app signing, allowlist and profiles.
+- `preinit/` — first-stage runner and its embedded blob.
+- `runtime/` — boot events and ksud integration.
+- `selinux/` — policy loading, rules and hooks into selinuxfs.
+- `sulog/` — event log plus the ring buffer (`ring.h`) used by sucompat.
+- `supercall/` — syscall entry, permission checks, dispatch and the
+  legacy `toolkit.h` command IDs.
+- `extension/` — optional extensions (KPM, SUSFS, spoofing).
+- `legacy/` — unreferenced experiments kept for reference; never built.
+
+Unity-build rules: add new `.c` files to `core/unity.h` at the right
+point (order matters), keep includes relative to `kernel/`, and never
+list a fragment in the Makefile as a separate object.
+
 ## differences
 
 ### C-style
@@ -57,6 +96,9 @@
 ### selinux_hide
 - we have a thin implementation downstream
 - no kallsyms reliance, we hunt file operations instead, we try to keep this if possible.
+- module builds are the exception: the few unexported SELinux helpers this
+  implementation calls directly (status page, context parse, av compute) are
+  resolved through kallsyms and fall back to native behaviour when missing.
 
 ### safe mode
 - the implementation accepts 3x VOLUME_UP or 3x VOLUME_DOWN to trigger safemode

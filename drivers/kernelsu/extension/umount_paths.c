@@ -18,15 +18,6 @@
  * even when the inner .arg was a real user address that was already
  * frozen into the cmd struct).
  */
-#include <linux/errno.h>
-#include <linux/kernel.h>
-#include <linux/uaccess.h>
-#include <linux/mm.h>
-#include <linux/slab.h>
-#include <linux/vmalloc.h>
-#include <linux/fs.h>
-#include <linux/list.h>
-#include <linux/sched.h>
 
 struct list_head mount_list = LIST_HEAD_INIT(mount_list);
 DECLARE_RWSEM(mount_list_lock);

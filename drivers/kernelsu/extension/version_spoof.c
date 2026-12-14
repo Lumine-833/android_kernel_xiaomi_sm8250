@@ -6,12 +6,6 @@
  * constants. They affect the public GET_INFO / GET_FULL_VERSION responses,
  * and therefore can make a Manager misjudge kernel compatibility.
  */
-#include <linux/errno.h>
-#include <linux/mutex.h>
-#include <linux/string.h>
-#include <linux/uaccess.h>
-
-#include "version_spoof.h"
 
 struct version_spoof_state {
     u32 mask;

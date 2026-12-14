@@ -2,13 +2,6 @@
 #ifndef __KSU_H_DYNAMIC_SIG_FALLBACK
 #define __KSU_H_DYNAMIC_SIG_FALLBACK
 
-#include <linux/compiler.h>
-#include <linux/init.h>
-#include <linux/list.h>
-#ifdef KSU_CAN_USE_JUMP_LABEL
-#include <linux/static_key.h>
-#endif
-
 typedef bool (*ksu_sig_fallback_fn)(struct list_head *uid_data);
 
 #ifdef KSU_CAN_USE_JUMP_LABEL

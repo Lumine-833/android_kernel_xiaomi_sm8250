@@ -30,12 +30,25 @@ static int block_modules_param_set(const char *val, const struct kernel_param *k
 	return 0;
 }
 
+// Root-readable view of every name SukiSU itself contributes to the blacklist:
+// the implicit self-protection list plus the configured `block_modules=`. ksud
+// reads it to tag these apart from names the kernel image/cmdline already
+// blacklists. Writing stays disabled (0440): the effective list is the merged
+// `module_blacklist`, this is only the input.
+static int block_modules_param_get(char *buffer, const struct kernel_param *kp)
+{
+	return snprintf(buffer, sizeof(KSU_MODULES_TO_BLOCK) + sizeof(block_modules) + 1,
+			"%s%s%s\n", KSU_MODULES_TO_BLOCK, block_modules[0] ? "," : "",
+			block_modules);
+}
+
 static const struct kernel_param_ops block_modules_param_ops = {
 	// A bare `block_modules` would otherwise fail parse_args() and the load
 	.flags = KERNEL_PARAM_OPS_FL_NOARG,
 	.set = block_modules_param_set,
+	.get = block_modules_param_get,
 };
-module_param_cb(block_modules, &block_modules_param_ops, NULL, 0);
+module_param_cb(block_modules, &block_modules_param_ops, NULL, 0440);
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0) && defined(CONFIG_ARM64)
 #define __AARCH64_init_module 105

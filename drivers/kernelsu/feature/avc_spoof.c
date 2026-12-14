@@ -7,14 +7,16 @@
  * The kprobe below is only one of the entry points. Kernels without
  * CONFIG_KPROBES (KPROBES is a Kconfig option, not a version gate: it exists
  * on arm32 since 2.6 and on arm64 since 4.3) are covered through
- * downstream/slow_avc_audit_defs.h instead: arm64 redirects the
+ * feature/avc_audit.h instead: arm64 redirects the
  * avc_has_perm* call sites, arm32 patches every bl/b to slow_avc_audit with
  * the kernel's patch_text(), and both paths call ksu_avc_spoof_rewrite_tsid().
  * A manual hook can also call ksu_slow_avc_audit() on other configs.
  */
 static u32 su_sid;
 static u32 ksu_sid;
-static u32 priv_app_sid;
+static u32 avc_ksu_file_sid;
+static u32 app_alias_sid;
+static u32 app_data_file_sid;
 
 /* Disabled until SIDs are resolved and the boot-completed hook installs the probe. */
 static atomic_t disable_spoof = ATOMIC_INIT(1);
@@ -22,7 +24,7 @@ static bool ksu_avc_spoof_enabled = true;
 static bool boot_completed;
 
 /*
- * Shared with downstream/slow_avc_audit_defs.h. On ARM64 builds where that
+ * Shared with feature/avc_audit.h. On ARM64 builds where that
  * hook rewrites the avc_has_perm* call sites with arm64_bl_patch(), the calls
  * no longer reach slow_avc_audit(), so the kprobe below never fires. Let the
  * redirected handler honor this feature too, otherwise avc_spoof is a no-op
@@ -36,11 +38,22 @@ void ksu_avc_spoof_rewrite_tsid(u32 *tsid)
     if (!ksu_avc_spoof_enabled)
         return;
     /* SIDs are not resolved before the boot-completed init; don't match 0. */
-    if (!priv_app_sid || (!su_sid && !ksu_sid))
+    if (!app_alias_sid && !(avc_ksu_file_sid && app_data_file_sid))
         return;
 
-    if (*tsid == su_sid || *tsid == ksu_sid)
-        *tsid = priv_app_sid;
+    if (app_alias_sid &&
+        ((ksu_sid && *tsid == ksu_sid) || (su_sid && *tsid == su_sid))) {
+        *tsid = app_alias_sid;
+        return;
+    }
+
+    /*
+     * ksu_file is a file type, not a process domain.  Rendering it as
+     * u:r:priv_app made every audit record look synthetic; use a normal
+     * app-data file label instead.
+     */
+    if (avc_ksu_file_sid && app_data_file_sid && *tsid == avc_ksu_file_sid)
+        *tsid = app_data_file_sid;
 }
 
 #ifdef CONFIG_KPROBES
@@ -54,6 +67,10 @@ static int avc_spoof_slow_avc_audit_pre_handler(struct kprobe *p, struct pt_regs
     u32 *tsid;
 
     if (atomic_read(&disable_spoof))
+        return 0;
+
+    /* No resolved replacement SID yet: never rewrite a real SID to zero. */
+    if (!app_alias_sid && !(avc_ksu_file_sid && app_data_file_sid))
         return 0;
 
     /*
@@ -73,9 +90,11 @@ static int avc_spoof_slow_avc_audit_pre_handler(struct kprobe *p, struct pt_regs
     tsid = (u32 *)&PT_REGS_PARM2(regs);
 #endif
 
-    if (*tsid == su_sid || *tsid == ksu_sid) {
-        pr_info_ratelimited("avc_spoof: replace tsid %u with %u\n", *tsid, priv_app_sid);
-        *tsid = priv_app_sid;
+    if (app_alias_sid &&
+        ((ksu_sid && *tsid == ksu_sid) || (su_sid && *tsid == su_sid))) {
+        *tsid = app_alias_sid;
+    } else if (avc_ksu_file_sid && app_data_file_sid && *tsid == avc_ksu_file_sid) {
+        *tsid = app_data_file_sid;
     }
     return 0;
 }
@@ -116,12 +135,17 @@ static int get_avc_sids(void)
 {
     int ret;
 
+    /*
+     * su is not present on every policy; treat it as optional so a
+     * KernelSU-only device still gets ksu/ksu_file spoofing.
+     */
     ret = security_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &su_sid);
     if (ret) {
-        pr_info("avc_spoof: su SID not found\n");
-        return ret;
+        su_sid = 0;
+        pr_info("avc_spoof: su SID not found, continuing without it\n");
+    } else {
+        pr_info("avc_spoof: su SID: %u\n", su_sid);
     }
-    pr_info("avc_spoof: su SID: %u\n", su_sid);
 
     ret = security_secctx_to_secid("u:r:ksu:s0", strlen("u:r:ksu:s0"), &ksu_sid);
     if (ret) {
@@ -130,14 +154,52 @@ static int get_avc_sids(void)
     }
     pr_info("avc_spoof: ksu SID: %u\n", ksu_sid);
 
-    ret = security_secctx_to_secid("u:r:priv_app:s0:c512,c768",
-                                   strlen("u:r:priv_app:s0:c512,c768"),
-                                   &priv_app_sid);
+    /*
+     * Do not render a domain target as priv_app: that alias is a well-known
+     * audit-side fingerprint.  A normal untrusted_app target is both valid
+     * for process denials and indistinguishable from ordinary app activity.
+     */
+    app_alias_sid = 0;
+    ret = security_secctx_to_secid("u:r:untrusted_app:s0:c512,c768",
+                                   strlen("u:r:untrusted_app:s0:c512,c768"),
+                                   &app_alias_sid);
     if (ret) {
-        pr_info("avc_spoof: priv_app SID not found\n");
-        return ret;
+        ret = security_secctx_to_secid("u:r:untrusted_app:s0",
+                                       strlen("u:r:untrusted_app:s0"),
+                                       &app_alias_sid);
+        if (ret) {
+            pr_info("avc_spoof: untrusted_app SID not found\n");
+            return ret;
+        }
     }
-    pr_info("avc_spoof: priv_app SID: %u\n", priv_app_sid);
+    pr_info("avc_spoof: app alias SID: %u\n", app_alias_sid);
+
+    /*
+     * ksu_file is a file type.  Map it to an ordinary app-data file label
+     * instead of leaving the ksu_file name in AVC records.  Both lookups are
+     * optional: if either is unavailable the file mapping simply stays off.
+     */
+    avc_ksu_file_sid = 0;
+    app_data_file_sid = 0;
+    ret = security_secctx_to_secid("u:object_r:ksu_file:s0",
+                                   strlen("u:object_r:ksu_file:s0"),
+                                   &avc_ksu_file_sid);
+    if (!ret) {
+        ret = security_secctx_to_secid("u:object_r:app_data_file:s0",
+                                       strlen("u:object_r:app_data_file:s0"),
+                                       &app_data_file_sid);
+        if (ret) {
+            avc_ksu_file_sid = 0;
+            app_data_file_sid = 0;
+            pr_info("avc_spoof: app_data_file SID not found, file alias disabled\n");
+        } else {
+            pr_info("avc_spoof: ksu_file SID: %u, file alias SID: %u\n",
+                    avc_ksu_file_sid, app_data_file_sid);
+        }
+    } else {
+        avc_ksu_file_sid = 0;
+    }
+
     return 0;
 }
 
@@ -175,7 +237,7 @@ void ksu_avc_spoof_enable(void)
 #else
     /*
      * No kprobe available. The SIDs above still feed the shared
-     * slow_avc_audit hook in downstream/slow_avc_audit_defs.h: the arm64
+     * slow_avc_audit hook in feature/avc_audit.h: the arm64
      * avc_has_perm* call-site patch, or the arm32 bl/b call-site patch,
      * both installed when the selinux_hide init thread runs. Other
      * kernels fall back to a manual hook.

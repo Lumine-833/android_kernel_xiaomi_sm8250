@@ -23,6 +23,11 @@ extern void *sys_call_table[];
 #endif
 #endif // < 4.19, ARM
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 18, 0) && defined(CONFIG_ARM64)
+// 3.10 arm64 has sys_call_table[] but no declaration in asm/syscall.h yet.
+extern const void *sys_call_table[];
+#endif // < 3.18, ARM64
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0) && defined(CONFIG_COMPAT)
 extern const void *compat_sys_call_table[];
 #endif

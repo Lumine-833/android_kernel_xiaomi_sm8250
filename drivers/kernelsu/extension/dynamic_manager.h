@@ -2,10 +2,6 @@
 #ifndef __KSU_H_EXTENSION_DYNAMIC_MANAGER
 #define __KSU_H_EXTENSION_DYNAMIC_MANAGER
 
-#include <linux/errno.h>
-#include <linux/types.h>
-#include <linux/mutex.h>
-#include <linux/spinlock.h>
 
 /*
  * Dynamic manager extension.

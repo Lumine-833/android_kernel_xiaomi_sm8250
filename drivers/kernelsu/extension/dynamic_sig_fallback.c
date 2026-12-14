@@ -20,16 +20,6 @@
  * that is not on the real data partition. Mirrors the identical check in
  * throne_tracker.c's search_manager().
  */
-#include <linux/dcache.h>
-#include <linux/err.h>
-#include <linux/fs.h>
-#include <linux/list.h>
-#include <linux/module.h>
-#include <linux/namei.h>
-#include <linux/slab.h>
-#include <linux/string.h>
-#include <linux/types.h>
-#include <linux/version.h>
 
 #define DATA_PATH_LEN 384 // 384 is enough for /data/app/<package>/base.apk
 

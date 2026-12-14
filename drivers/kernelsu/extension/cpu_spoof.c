@@ -22,28 +22,8 @@
  * is rejected with a dmesg warning and clears the forced-pending bit.
  * The default force semantics are not obvious (per-device MIDR).
  */
-#include <linux/kernel.h>
-#include <linux/types.h>
-#include <linux/cpumask.h>
-#include <linux/percpu.h>
-#include <linux/jiffies.h>
-#include <linux/delay.h>
-#include <linux/clocksource.h>
-#include <linux/errno.h>
-#include <linux/uaccess.h>
-#include <linux/version.h>
-
 
 #if defined(CONFIG_ARM64) || defined(__aarch64__)
-#include <asm/cputype.h>
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0)
-#include <asm/cpu.h>
-#endif
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
-#include <asm/cpufeature.h>
-#include <vdso/datapage.h>
-#include <vdso/clocksource.h>
-#endif
 
 #ifndef MIDR_PARTNUM_SHIFT
 #define MIDR_PARTNUM_SHIFT 4
