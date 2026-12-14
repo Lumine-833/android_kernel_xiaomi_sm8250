@@ -1,0 +1,88 @@
+name: Sync SukiSU upstream
+# 手动同步自建 Forgejo 上的 SukiSU 内核树（git.zako.shirkneko.top:20004）。
+#
+#   mode=check  只检查上游是否有新提交，把提交列表写进 tracking issue（默认）
+#   mode=apply  导入 kernel/ + uapi/ 到 drivers/kernelsu，跑一次 KSU_CHECK_ONLY
+#               编译，通过后提交到 los24.0-suki-susfs
+#
+# 只提交到 los24.0-suki-susfs（脚本里白名单硬校验），不设 schedule：
+# 这是一套纯手动同步，不会被定时触发。
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check = 只检查并开/更新 issue；apply = 导入并提交到 susfs 分支'
+        required: true
+        default: check
+        type: choice
+        options:
+          - check
+          - apply
+      compile_check:
+        description: 'apply 前先跑一次 KSU_CHECK_ONLY 编译（失败则不提交）'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-sukisu
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # apply + compile_check 才需要完整工具链；纯 check 只读上游。
+      - name: Install build dependencies
+        if: ${{ inputs.mode == 'apply' && inputs.compile_check }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache curl flex gawk git gperf libelf-dev \
+            libssl-dev libxml2-utils llvm lld lz4 lzop python3 \
+            python-is-python3 rsync unzip zip zlib1g-dev
+
+      - name: Set up Clang toolchain
+        if: ${{ inputs.mode == 'apply' && inputs.compile_check }}
+        run: |
+          mkdir -p "$HOME/toolchain"
+          if curl -fL --retry 3 -o "$RUNNER_TEMP/clang.tar.gz" \
+            https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz; then
+            tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$HOME/toolchain"
+          else
+            echo "prebuilt toolchain download failed, using distro clang"
+          fi
+          CLANG_BIN=""
+          for d in "$HOME/toolchain/bin" $(find "$HOME/toolchain" -maxdepth 3 -type d -name bin 2>/dev/null); do
+            if [ -x "$d/clang" ] && [ ! -d "$d/clang" ]; then
+              CLANG_BIN="$d"
+              break
+            fi
+          done
+          if [ -z "$CLANG_BIN" ]; then
+            echo "prebuilt toolchain unusable, falling back to distro clang"
+            sudo apt-get install -y clang lld llvm
+            CLANG_BIN="$(dirname "$(readlink -f "$(command -v clang)")")"
+          fi
+          echo "$CLANG_BIN" >> "$GITHUB_PATH"
+          "$CLANG_BIN/clang" --version
+
+      - name: Sync upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: ${{ inputs.mode }}
+          DEFAULT_BRANCH: los24.0-suki-susfs
+          COMPILE_CHECK: ${{ (inputs.mode == 'apply' && inputs.compile_check) && '1' || '0' }}
+          CHECK_DEVICE: alioth
+        run: bash .github/scripts/sync-sukisu.sh
