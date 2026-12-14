@@ -344,7 +344,7 @@ extern struct selinux_state selinux_state;
 static ksu_selinux_status_page_fn ksu_selinux_status_page __read_mostly = nullptr;
 static bool ksu_selinux_status_page_missing __read_mostly = false;
 
-static struct page *ksu_selinux_kernel_status_page(void)
+static __nocfi struct page *ksu_selinux_kernel_status_page(void)
 {
 	if (!ksu_selinux_status_page) {
 		ksu_selinux_status_page = (ksu_selinux_status_page_fn)

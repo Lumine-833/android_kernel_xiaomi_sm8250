@@ -1,0 +1,123 @@
+diff --git a/drivers/kernelsu/feature/selinux_hide.c b/drivers/kernelsu/feature/selinux_hide.c
+index 2ba02ef..513b136 100644
+--- a/drivers/kernelsu/feature/selinux_hide.c
++++ b/drivers/kernelsu/feature/selinux_hide.c
+@@ -344,7 +344,7 @@ extern struct selinux_state selinux_state;
+ static ksu_selinux_status_page_fn ksu_selinux_status_page __read_mostly = nullptr;
+ static bool ksu_selinux_status_page_missing __read_mostly = false;
+ 
+-static struct page *ksu_selinux_kernel_status_page(void)
++static __nocfi struct page *ksu_selinux_kernel_status_page(void)
+ {
+ 	if (!ksu_selinux_status_page) {
+ 		ksu_selinux_status_page = (ksu_selinux_status_page_fn)
+diff --git a/drivers/kernelsu/feature/selinux_hide_arm64.c b/drivers/kernelsu/feature/selinux_hide_arm64.c
+index e498645..c42f527 100644
+--- a/drivers/kernelsu/feature/selinux_hide_arm64.c
++++ b/drivers/kernelsu/feature/selinux_hide_arm64.c
+@@ -39,9 +39,9 @@ static ksu_selinux_status_page_fn sh_selinux_status_page_fn __read_mostly = null
+ 	arm64_branch_patch_trampolined(callsite, __ksym_size(callsite), symbol_addr, (uintptr_t)hook, true)
+ 
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)
+-__attribute__((used)) struct page *sh_selinux_kernel_status_page(struct selinux_state *state)
++__nocfi __attribute__((used)) struct page *sh_selinux_kernel_status_page(struct selinux_state *state)
+ #else
+-__attribute__((used)) struct page *sh_selinux_kernel_status_page(void)
++__nocfi __attribute__((used)) struct page *sh_selinux_kernel_status_page(void)
+ #endif
+ {
+ 	if (unlikely(!ksu_selinux_hide_enabled))
+@@ -182,7 +182,7 @@ static void (*security_compute_av_user_fn)(struct selinux_state *state, u32 ssid
+ 					   u32 tsid, u16 tclass,
+ 					   struct av_decision *avd) __read_mostly = nullptr;
+ 
+-static void sh_security_compute_av_user(struct selinux_state *state, u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
++static __nocfi void sh_security_compute_av_user(struct selinux_state *state, u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
+ {
+ 	if (unlikely(!security_compute_av_user_fn))
+ 		return;
+@@ -193,7 +193,7 @@ static void sh_security_compute_av_user(struct selinux_state *state, u32 ssid, u
+ static void (*security_compute_av_user_fn)(u32 ssid, u32 tsid, u16 tclass,
+ 					   struct av_decision *avd) __read_mostly = nullptr;
+ 
+-static void sh_security_compute_av_user(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
++static __nocfi void sh_security_compute_av_user(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
+ {
+ 	if (unlikely(!security_compute_av_user_fn))
+ 		return;
+@@ -337,7 +337,7 @@ static __nocfi int sh_security_context_to_sid_core(const char *scontext, u32 sco
+ static void *security_context_to_sid_fn __read_mostly = nullptr;
+ 
+ #define SECURITY_CONTEXT_TO_SID_sstate	struct selinux_state *state, const char *scontext, u32 scontext_len, u32 *sid, gfp_t gfp
+-__overloaded static int sh_security_context_to_sstate(SECURITY_CONTEXT_TO_SID_sstate)
++__overloaded static __nocfi int sh_security_context_to_sstate(SECURITY_CONTEXT_TO_SID_sstate)
+ {
+ 	bool hidden = ksu_hide_match_context(scontext, scontext_len);
+ 	if (unlikely(!security_context_to_sid_fn))
+@@ -347,7 +347,7 @@ __overloaded static int sh_security_context_to_sstate(SECURITY_CONTEXT_TO_SID_ss
+ }
+ 
+ #define SECURITY_CONTEXT_TO_SID_gfp	const char *scontext, u32 scontext_len, u32 *sid, gfp_t gfp
+-__overloaded static int sh_security_context_to_sid_gfp(SECURITY_CONTEXT_TO_SID_gfp)
++__overloaded static __nocfi int sh_security_context_to_sid_gfp(SECURITY_CONTEXT_TO_SID_gfp)
+ {
+ 	bool hidden = ksu_hide_match_context(scontext, scontext_len);
+ 	if (unlikely(!security_context_to_sid_fn))
+@@ -357,7 +357,7 @@ __overloaded static int sh_security_context_to_sid_gfp(SECURITY_CONTEXT_TO_SID_g
+ }
+ 
+ #define SECURITY_CONTEXT_TO_SID_legacy	const char *scontext, u32 scontext_len, u32 *sid
+-__overloaded static int sh_security_context_to_sid_legacy(SECURITY_CONTEXT_TO_SID_legacy)
++__overloaded static __nocfi int sh_security_context_to_sid_legacy(SECURITY_CONTEXT_TO_SID_legacy)
+ {
+ 	bool hidden = ksu_hide_match_context(scontext, scontext_len);
+ 	if (unlikely(!security_context_to_sid_fn))
+diff --git a/drivers/kernelsu/selinux/rules.c b/drivers/kernelsu/selinux/rules.c
+index e625226..b1271f4 100644
+--- a/drivers/kernelsu/selinux/rules.c
++++ b/drivers/kernelsu/selinux/rules.c
+@@ -239,7 +239,7 @@ static void ksu_resolve_fastpath(void)
+ 		ksu_fastpath.latest_granting ? "found" : "missing");
+ }
+ 
+-static int ksu_policy_parse(struct policydb *db, void *buf, size_t len)
++static __nocfi int ksu_policy_parse(struct policydb *db, void *buf, size_t len)
+ {
+ 	struct policy_file fp;
+ 	int ret;
+@@ -260,7 +260,7 @@ static int ksu_policy_parse(struct policydb *db, void *buf, size_t len)
+ 	return 0;
+ }
+ 
+-static void ksu_policy_destroy(struct policydb *db)
++static __nocfi void ksu_policy_destroy(struct policydb *db)
+ {
+ 	if (db && ksu_policydb_destroy_fn)
+ 		ksu_policydb_destroy_fn(db);
+@@ -280,7 +280,7 @@ static void ksu_policy_free(struct policydb *db)
+  *
+  * @generation_out is sampled just before the read; the COW swap compares it
+  * under the write lock and aborts if another policy load slipped in. */
+-static int ksu_policy_read_live(struct policydb **db_out, size_t *len_out,
++static __nocfi int ksu_policy_read_live(struct policydb **db_out, size_t *len_out,
+ 				u32 *generation_out)
+ {
+ 	void *buf = NULL;
+@@ -370,7 +370,7 @@ static void ksu_policy_fixup_config(struct policydb *db, void *data, size_t len)
+ #endif
+ }
+ 
+-static int ksu_policy_write_to(struct policydb *db, void *buf, size_t cap,
++static __nocfi int ksu_policy_write_to(struct policydb *db, void *buf, size_t cap,
+ 			       size_t *used_len, size_t *overflow)
+ {
+ 	struct policy_file fp;
+@@ -523,7 +523,7 @@ static int ksu_policy_try_fast_swap(struct policydb *db, u32 generation)
+ /* Publish the private policy.  First try the COW swap when the kernel exposes
+  * policy_rwlock; otherwise hand the serialized image to the kernel's own
+  * security_load_policy().  This function owns @db on every path. */
+-static int ksu_policy_publish(struct policydb *db, size_t base_len,
++static __nocfi int ksu_policy_publish(struct policydb *db, size_t base_len,
+ 			      size_t growth, u32 generation)
+ {
+ 	void *buf = NULL;

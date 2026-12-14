@@ -201,6 +201,22 @@ rm -f "$KSU_DIR/setup.sh"
 [ -f "$KSU_DIR/include/uapi/supercall.h" ] || die "sync incomplete: uapi headers missing"
 [ -f "$KSU_DIR/preinit/runner/runner_xxd.h" ] || die "sync incomplete: preinit runner blob missing"
 
+# Local adaptations kept outside upstream, re-applied after every import so a
+# future sync cannot silently drop them. Must run at the checkout root because
+# the hunks carry a/drivers/... paths; a stale patch aborts the sync instead of
+# being skipped.
+for patch in .github/patches/kernelsu-*.patch; do
+	[ -f "$patch" ] || continue
+	if git apply --reverse --check "$patch" >/dev/null 2>&1; then
+		log "local patch already applied: $patch"
+	elif git apply --check "$patch" >/dev/null 2>&1; then
+		git apply "$patch"
+		log "applied local patch: $patch"
+	else
+		die "local patch $patch no longer applies to the imported tree; rebase it before syncing"
+	fi
+done
+
 SYNCED="$(git status --porcelain -- "$KSU_DIR" | wc -l | tr -d ' ')"
 log "working tree changes under $KSU_DIR: $SYNCED"
 

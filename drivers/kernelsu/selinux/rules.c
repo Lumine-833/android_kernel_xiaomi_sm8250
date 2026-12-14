@@ -239,7 +239,7 @@ static void ksu_resolve_fastpath(void)
 		ksu_fastpath.latest_granting ? "found" : "missing");
 }
 
-static int ksu_policy_parse(struct policydb *db, void *buf, size_t len)
+static __nocfi int ksu_policy_parse(struct policydb *db, void *buf, size_t len)
 {
 	struct policy_file fp;
 	int ret;
@@ -260,7 +260,7 @@ static int ksu_policy_parse(struct policydb *db, void *buf, size_t len)
 	return 0;
 }
 
-static void ksu_policy_destroy(struct policydb *db)
+static __nocfi void ksu_policy_destroy(struct policydb *db)
 {
 	if (db && ksu_policydb_destroy_fn)
 		ksu_policydb_destroy_fn(db);
@@ -280,7 +280,7 @@ static void ksu_policy_free(struct policydb *db)
  *
  * @generation_out is sampled just before the read; the COW swap compares it
  * under the write lock and aborts if another policy load slipped in. */
-static int ksu_policy_read_live(struct policydb **db_out, size_t *len_out,
+static __nocfi int ksu_policy_read_live(struct policydb **db_out, size_t *len_out,
 				u32 *generation_out)
 {
 	void *buf = NULL;
@@ -370,7 +370,7 @@ static void ksu_policy_fixup_config(struct policydb *db, void *data, size_t len)
 #endif
 }
 
-static int ksu_policy_write_to(struct policydb *db, void *buf, size_t cap,
+static __nocfi int ksu_policy_write_to(struct policydb *db, void *buf, size_t cap,
 			       size_t *used_len, size_t *overflow)
 {
 	struct policy_file fp;
@@ -523,7 +523,7 @@ static int ksu_policy_try_fast_swap(struct policydb *db, u32 generation)
 /* Publish the private policy.  First try the COW swap when the kernel exposes
  * policy_rwlock; otherwise hand the serialized image to the kernel's own
  * security_load_policy().  This function owns @db on every path. */
-static int ksu_policy_publish(struct policydb *db, size_t base_len,
+static __nocfi int ksu_policy_publish(struct policydb *db, size_t base_len,
 			      size_t growth, u32 generation)
 {
 	void *buf = NULL;
