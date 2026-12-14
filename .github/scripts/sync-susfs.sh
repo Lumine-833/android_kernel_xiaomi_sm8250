@@ -19,6 +19,7 @@ URL="$(sed -n 's/^url=//p' "$PIN_FILE")"
 BRANCH="$(sed -n 's/^branch=//p' "$PIN_FILE")"
 PIN="$(sed -n 's/^commit=//p' "$PIN_FILE")"
 OLD_VER="$(sed -n 's/^version=//p' "$PIN_FILE")"
+LABEL="susfs-sync"
 
 if [ -z "$URL" ] || [ -z "$BRANCH" ] || [ -z "$PIN" ]; then
 	echo "sync: malformed pin file $PIN_FILE" >&2
@@ -49,9 +50,34 @@ write_summary() {
 	fi
 }
 
+# Close the open tracking issue(s) once a sync has landed (or has been proven
+# unnecessary). Only apply mode calls this: check mode is read-only reporting and
+# never closes anything. A missing label matches nothing, so this is a no-op when
+# apply runs without a prior check.
+close_tracking_issues() {
+	local reason="$1" numbers issue
+	numbers="$(gh issue list --label "$LABEL" --state open --limit 20 \
+		--json number --jq '.[].number' 2>/dev/null || true)"
+	if [ -z "$numbers" ]; then
+		echo "sync: no open '$LABEL' issue to close"
+		return 0
+	fi
+	for issue in $numbers; do
+		gh issue comment "$issue" --body "$reason" >/dev/null 2>&1 || true
+		if gh issue close "$issue" --reason completed >/dev/null 2>&1; then
+			echo "sync: closed issue #$issue"
+		else
+			echo "sync: could not close issue #$issue"
+		fi
+	done
+}
+
 if [ "$NEW" = "$PIN" ]; then
 	echo "sync: upstream unchanged ($NEW, $NEW_VER)"
 	write_summary
+	if [ "$MODE" = "apply" ]; then
+		close_tracking_issues "上游无变化：pin 已等于 \`${NEW:0:8}\`（$NEW_VER），确认没有待同步内容，关闭。"
+	fi
 	exit 0
 fi
 
@@ -78,15 +104,15 @@ if [ "$MODE" != "apply" ]; then
 		echo "在 Actions 中手动运行 **Sync SUSFS upstream**（mode=apply）可直接提交到 \`$DEFAULT_BRANCH\`。"
 	} > "$BODY"
 
-	gh label create susfs-sync --color 0e8a16 \
+	gh label create "$LABEL" --color 0e8a16 \
 		--description "upstream SUSFS sync" --force >/dev/null 2>&1 || true
-	ISSUE="$(gh issue list --label susfs-sync --state open --limit 1 \
+	ISSUE="$(gh issue list --label "$LABEL" --state open --limit 1 \
 		--json number --jq '.[0].number' 2>/dev/null || true)"
 	if [ -n "${ISSUE:-}" ] && [ "$ISSUE" != "null" ]; then
 		gh issue comment "$ISSUE" --body-file "$BODY" >/dev/null
 	else
 		gh issue create --title "SUSFS 上游有更新（$NEW_VER）" \
-			--label susfs-sync --body-file "$BODY" >/dev/null
+			--label "$LABEL" --body-file "$BODY" >/dev/null
 	fi
 	echo "sync: reported upstream $NEW ($NEW_VER)"
 	exit 0
@@ -119,6 +145,7 @@ git add -f "$PIN_FILE"
 
 if git diff --cached --quiet; then
 	echo "sync: nothing to commit"
+	close_tracking_issues "导入后无差异：SUSFS 已与 \`${NEW:0:8}\`（$NEW_VER）一致，关闭。"
 	exit 0
 fi
 
@@ -134,5 +161,17 @@ if ! git push origin "HEAD:${DEFAULT_BRANCH}"; then
 	git pull --rebase origin "$DEFAULT_BRANCH"
 	git push origin "HEAD:${DEFAULT_BRANCH}"
 fi
+
+SYNCED_SHA="$(git rev-parse HEAD)"
+
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+	{
+		echo "## 同步完成"
+		echo ""
+		echo "已提交到 \`$DEFAULT_BRANCH\`：\`$PIN\` → \`$NEW\` ($NEW_VER)，提交 \`${SYNCED_SHA:0:8}\`。"
+	} >> "$GITHUB_STEP_SUMMARY"
+fi
+
+close_tracking_issues "已同步：\`$PIN\` → \`$NEW\`（$NEW_VER），提交 \`${SYNCED_SHA:0:8}\` 到 \`$DEFAULT_BRANCH\`。关闭。"
 
 echo "sync: committed $NEW ($NEW_VER) to $DEFAULT_BRANCH"

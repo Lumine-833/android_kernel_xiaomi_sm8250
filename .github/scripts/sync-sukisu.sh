@@ -27,9 +27,32 @@ CHECK_DEVICE="${CHECK_DEVICE:-alioth}"
 # branch. los24.0-suki-nova and friends are not sync targets.
 SYNC_BRANCH="los24.0-suki-susfs"
 KSU_DIR="drivers/kernelsu"
+LABEL="sukisu-sync"
 
 die() { echo "sync: $*" >&2; exit 1; }
 log() { echo "sync: $*"; }
+
+# Close the open tracking issue(s) once a sync has landed (or has been proven
+# unnecessary). Only apply mode calls this: check mode is read-only reporting and
+# never closes anything. A missing label matches nothing, so this is a no-op when
+# apply runs without a prior check.
+close_tracking_issues() {
+	local reason="$1" numbers issue
+	numbers="$(gh issue list --label "$LABEL" --state open --limit 20 \
+		--json number --jq '.[].number' 2>/dev/null || true)"
+	if [ -z "$numbers" ]; then
+		log "no open '$LABEL' issue to close"
+		return 0
+	fi
+	for issue in $numbers; do
+		gh issue comment "$issue" --body "$reason" >/dev/null 2>&1 || true
+		if gh issue close "$issue" --reason completed >/dev/null 2>&1; then
+			log "closed issue #$issue"
+		else
+			log "could not close issue #$issue"
+		fi
+	done
+}
 
 case "$MODE" in
 	check|apply) ;;
@@ -73,6 +96,9 @@ NEW_VER="${NEW_VER:-unknown}"
 
 if [ "$NEW" = "$PIN" ]; then
 	log "upstream unchanged ($NEW_SHORT, $NEW_VER)"
+	if [ "$MODE" = "apply" ]; then
+		close_tracking_issues "上游无变化：pin 已等于 \`$NEW_SHORT\`（$NEW_VER），确认没有待同步内容，关闭。"
+	fi
 	if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
 		{
 			echo "## SukiSU upstream"
@@ -134,15 +160,15 @@ if [ "$MODE" != "apply" ]; then
 		echo "在 Actions 中运行 **Sync SukiSU upstream**（mode=apply）即可导入 \`kernel/\` 与 \`uapi/\` 并提交到 \`$SYNC_BRANCH\`。"
 	} > "$BODY"
 
-	gh label create sukisu-sync --color 1d76db \
+	gh label create "$LABEL" --color 1d76db \
 		--description "upstream SukiSU sync" --force >/dev/null 2>&1 || true
-	ISSUE="$(gh issue list --label sukisu-sync --state open --limit 1 \
+	ISSUE="$(gh issue list --label "$LABEL" --state open --limit 1 \
 		--json number --jq '.[0].number' 2>/dev/null || true)"
 	if [ -n "${ISSUE:-}" ] && [ "$ISSUE" != "null" ]; then
 		gh issue comment "$ISSUE" --body-file "$BODY" >/dev/null
 	else
 		gh issue create --title "SukiSU 上游有更新（$NEW_VER）" \
-			--label sukisu-sync --body-file "$BODY" >/dev/null
+			--label "$LABEL" --body-file "$BODY" >/dev/null
 	fi
 	echo "sync: reported upstream $NEW_SHORT ($NEW_VER), $COUNT commit(s)"
 	exit 0
@@ -181,11 +207,13 @@ log "working tree changes under $KSU_DIR: $SYNCED"
 if [ "$COMPILE_CHECK" = "1" ]; then
 	log "compile check: KSU_CHECK_ONLY=1 build_kernel.sh $CHECK_DEVICE ksu"
 	if ! KSU_CHECK_ONLY=1 bash ./build_kernel.sh "$CHECK_DEVICE" ksu; then
-		[ -n "${GITHUB_STEP_SUMMARY:-}" ] && {
-			echo "## 同步中止" >> "$GITHUB_STEP_SUMMARY"
-			echo >> "$GITHUB_STEP_SUMMARY"
-			echo "编译检查失败，**未提交**。工作区保留修改供排查。" >> "$GITHUB_STEP_SUMMARY"
-		}
+		if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+			{
+				echo "## 同步中止"
+				echo
+				echo "编译检查失败，**未提交**，tracking issue 保持打开。工作区保留修改供排查。"
+			} >> "$GITHUB_STEP_SUMMARY"
+		fi
 		die "compile check failed; nothing committed"
 	fi
 	log "compile check passed"
@@ -204,6 +232,8 @@ git add -f -- "$PIN_FILE"
 
 if git diff --cached --quiet; then
 	log "nothing to commit"
+	close_tracking_issues \
+		"导入后无差异：\`$KSU_DIR\` 已与 \`$NEW_SHORT\`（$NEW_VER）一致，关闭。"
 	exit 0
 fi
 
@@ -221,10 +251,16 @@ if ! git push origin "HEAD:${DEFAULT_BRANCH}"; then
 	git push origin "HEAD:${DEFAULT_BRANCH}"
 fi
 
-[ -n "${GITHUB_STEP_SUMMARY:-}" ] && {
-	echo "## 同步完成" >> "$GITHUB_STEP_SUMMARY"
-	echo >> "$GITHUB_STEP_SUMMARY"
-	echo "已提交到 \`$DEFAULT_BRANCH\`：\`$PIN\` → \`$NEW\` ($NEW_VER)" >> "$GITHUB_STEP_SUMMARY"
-}
+SYNCED_SHA="$(git rev-parse HEAD)"
+
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+	{
+		echo "## 同步完成"
+		echo
+		echo "已提交到 \`$DEFAULT_BRANCH\`：\`$PIN\` → \`$NEW\` ($NEW_VER)，提交 \`${SYNCED_SHA:0:8}\`。"
+	} >> "$GITHUB_STEP_SUMMARY"
+fi
+
+close_tracking_issues "已同步：\`$PIN\` → \`$NEW\`（$NEW_VER），提交 \`${SYNCED_SHA:0:8}\` 到 \`$DEFAULT_BRANCH\`。关闭。"
 
 echo "sync: committed $NEW_SHORT ($NEW_VER) to $DEFAULT_BRANCH"
