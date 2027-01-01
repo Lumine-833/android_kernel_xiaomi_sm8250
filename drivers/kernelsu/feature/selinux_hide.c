@@ -127,6 +127,32 @@ static __always_inline int ksu_hide_setxattr_inline(const char *name, void *valu
 	return 0;
 }
 
+/*
+ * Compatibility port of upstream #4141 for the thin hook path: keep the saved
+ * original callback across retries and failed patches.  Never replace it with
+ * our own hook when the slot was already hooked, and only undo the save made
+ * by this call if patching the slot fails.
+ */
+nodiscard static int ksu_hook_selinux_callback(uintptr_t slot_addr, const void *hook, void **orig)
+{
+	void *cur = READ_ONCE(*(void **)slot_addr);
+	bool saved_orig;
+	int ret;
+
+	if (cur == hook)
+		return 0;
+
+	saved_orig = !READ_ONCE(*orig);
+	if (saved_orig)
+		WRITE_ONCE(*orig, cur);
+
+	ret = patch_ro_slot(slot_addr, (uintptr_t)hook);
+	if (ret && saved_orig)
+		WRITE_ONCE(*orig, NULL);
+
+	return ret;
+}
+
 // selinux_transaction_write hijack
 static ssize_t (*selinux_transaction_write_fn)(struct file *file, const char __user *buf, size_t size, loff_t *pos) __read_mostly = nullptr;
 static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const char __user *buf, size_t size, loff_t *pos)
@@ -135,6 +161,11 @@ static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const ch
 	char *kbuf = NULL;
 	enum ksu_hide_query_mode mode;
 	const char *name = file->f_path.dentry->d_name.name;
+	ssize_t (*orig)(struct file *file, const char __user *buf, size_t size, loff_t *pos) =
+		READ_ONCE(selinux_transaction_write_fn);
+
+	if (unlikely(!orig))
+		return -EINVAL;
 
 	if (unlikely(!ksu_selinux_hide_enabled))
 		goto skip_destroy;
@@ -177,7 +208,7 @@ static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const ch
 	 * turn the result into the same -EINVAL a stock invalid query returns.
 	 * Returning before this call is what the same-fd reuse probe detects.
 	 */
-	ssize_t ret = selinux_transaction_write_fn(file, buf, size, pos);
+	ssize_t ret = orig(file, buf, size, pos);
 	if (hidden && ret > 0) {
 		struct simple_transaction_argresp *ar = file->private_data;
 
@@ -215,7 +246,7 @@ static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const ch
 
 skip_destroy:
 	kfree(kbuf);
-	return selinux_transaction_write_fn(file, buf, size, pos);
+	return orig(file, buf, size, pos);
 }
 
 static ssize_t (*sel_write_validatetrans_fn)(struct file *file,
@@ -234,9 +265,16 @@ static __nocfi ssize_t ksu_sel_write_validatetrans(struct file *file,
 						   const char __user *buf,
 						   size_t count, loff_t *pos)
 {
-	ssize_t ret = sel_write_validatetrans_fn(file, buf, count, pos);
+	ssize_t (*orig)(struct file *file, const char __user *buf,
+			size_t count, loff_t *pos) =
+		READ_ONCE(sel_write_validatetrans_fn);
+	ssize_t ret;
 	char *kbuf;
 	bool hidden;
+
+	if (unlikely(!orig))
+		return -EINVAL;
+	ret = orig(file, buf, count, pos);
 
 	if (!ksu_selinux_hide_enabled)
 		return ret;
@@ -284,9 +322,9 @@ static void ksu_init_hook_validatetrans_write(void)
 	if (!fops || !fops->write)
 		goto bail_out;
 
-	sel_write_validatetrans_fn = fops->write;
-	int ret = patch_ro_slot((uintptr_t)&fops->write,
-				(uintptr_t)ksu_sel_write_validatetrans);
+	int ret = ksu_hook_selinux_callback((uintptr_t)&fops->write,
+					    (const void *)ksu_sel_write_validatetrans,
+					    (void **)&sel_write_validatetrans_fn);
 	pr_info("selinux_hide: validatetrans->write hijack ret: %d\n", ret);
 
 bail_out:
@@ -320,9 +358,9 @@ static void ksu_init_hook_transaction_ops_write()
 		goto bail_out;
 
 	pr_info("selinux_hide: found transaction_ops->write at 0x%lx \n", (uintptr_t)fops->write);
-	selinux_transaction_write_fn = fops->write;
-
-	int ret = patch_ro_slot((uintptr_t)&fops->write, (uintptr_t)ksu_selinux_transaction_write);
+	int ret = ksu_hook_selinux_callback((uintptr_t)&fops->write,
+					    (const void *)ksu_selinux_transaction_write,
+					    (void **)&selinux_transaction_write_fn);
 	pr_info("selinux_hide: transaction_ops->write hijack ret: %d\n", ret);
 
 bail_out:
@@ -447,26 +485,33 @@ void initialize_fake_status(void)
 static int (*sel_open_handle_status_fn)(struct inode *inode, struct file *filp) __read_mostly = nullptr;
 static __nocfi int ksu_sel_open_handle_status(struct inode *inode, struct file *filp)
 {
+	int (*orig)(struct inode *inode, struct file *filp) =
+		READ_ONCE(sel_open_handle_status_fn);
+	int ret;
+
+	if (unlikely(!orig))
+		return -EINVAL;
+	ret = orig(inode, filp);
+	if (ret)
+		return ret;
+
 	if (unlikely(!ksu_selinux_hide_enabled))
-		goto orig_page;
+		return 0;
 
 	if (!ksu_is_seccomp_enabled())
-		goto orig_page;
+		return 0;
 
 	if (current_uid().val < 10000)
-		goto orig_page;
+		return 0;
 
 	assume(!!ksu_fake_status_page);
 	if (unlikely(!ksu_fake_status_page))
-		goto orig_page;
+		return 0;
 
 	filp->private_data = ksu_fake_status_page;
 
 	pr_info("selinux_hide: sel_open_handle_status: served fake_page\n");
 	return 0;
-
-orig_page:
-	return sel_open_handle_status_fn(inode, filp);
 }
 
 static void ksu_init_hook_sel_handle_status_ops_open()
@@ -497,9 +542,9 @@ static void ksu_init_hook_sel_handle_status_ops_open()
 
 	pr_info("selinux_hide: found sel_handle_status_ops->open at 0x%lx\n", (uintptr_t)fops->open);
 
-	sel_open_handle_status_fn = fops->open;
-
-	int ret = patch_ro_slot((uintptr_t)&fops->open, (uintptr_t)ksu_sel_open_handle_status);
+	int ret = ksu_hook_selinux_callback((uintptr_t)&fops->open,
+					    (const void *)ksu_sel_open_handle_status,
+					    (void **)&sel_open_handle_status_fn);
 	pr_info("selinux_hide: sel_handle_status_ops->open hijack ret: %d\n", ret);
 
 bail_out:

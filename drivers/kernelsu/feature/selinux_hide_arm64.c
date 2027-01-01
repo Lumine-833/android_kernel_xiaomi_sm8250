@@ -61,13 +61,16 @@ __nocfi __attribute__((used)) struct page *sh_selinux_kernel_status_page(void)
 	return ksu_fake_status_page;
 
 orig_page:
-	if (unlikely(!sh_selinux_status_page_fn))
-		return nullptr;
+	{
+		ksu_selinux_status_page_fn orig = READ_ONCE(sh_selinux_status_page_fn);
+		if (unlikely(!orig))
+			return nullptr;
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)
-	return sh_selinux_status_page_fn(state);
+		return orig(state);
 #else
-	return sh_selinux_status_page_fn();
+		return orig();
 #endif
+	}
 }
 
 static void patch_branch_sel_open_handle_status(void)
@@ -77,7 +80,8 @@ static void patch_branch_sel_open_handle_status(void)
 	if (!symbol_addr || !target_callsite)
 		goto hook_classic;
 
-	sh_selinux_status_page_fn = (ksu_selinux_status_page_fn)symbol_addr;
+	if (!READ_ONCE(sh_selinux_status_page_fn))
+		WRITE_ONCE(sh_selinux_status_page_fn, (ksu_selinux_status_page_fn)symbol_addr);
 
 	int ret = patch_arm64_branches_trampolined(target_callsite, symbol_addr, (uintptr_t)&sh_selinux_kernel_status_page);
 	pr_info("selinux_hide: hook_site: sel_open_handle_status->selinux_kernel_status_page ret: %d \n", ret);
@@ -184,9 +188,12 @@ static void (*security_compute_av_user_fn)(struct selinux_state *state, u32 ssid
 
 static __nocfi void sh_security_compute_av_user(struct selinux_state *state, u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
 {
-	if (unlikely(!security_compute_av_user_fn))
+	void (*orig)(struct selinux_state *state, u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd) =
+		READ_ONCE(security_compute_av_user_fn);
+
+	if (unlikely(!orig))
 		return;
-	security_compute_av_user_fn(state, ssid, tsid, tclass, avd);
+	orig(state, ssid, tsid, tclass, avd);
 	sh_swap_seqno(avd);
 }
 #else
@@ -195,9 +202,12 @@ static void (*security_compute_av_user_fn)(u32 ssid, u32 tsid, u16 tclass,
 
 static __nocfi void sh_security_compute_av_user(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
 {
-	if (unlikely(!security_compute_av_user_fn))
+	void (*orig)(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd) =
+		READ_ONCE(security_compute_av_user_fn);
+
+	if (unlikely(!orig))
 		return;
-	security_compute_av_user_fn(ssid, tsid, tclass, avd);
+	orig(ssid, tsid, tclass, avd);
 	sh_swap_seqno(avd);
 }
 #endif
@@ -255,7 +265,8 @@ static void patch_branches_selinux_transaction_write(void)
 		goto hook_classic;
 	}
 
-	security_compute_av_user_fn = (typeof(security_compute_av_user_fn))symbol_addr;
+	if (!READ_ONCE(security_compute_av_user_fn))
+		WRITE_ONCE(security_compute_av_user_fn, (typeof(security_compute_av_user_fn))symbol_addr);
 
 	ret = patch_arm64_branches_trampolined(target_callsite, symbol_addr, (uintptr_t)&sh_security_compute_av_user);
 	pr_info("selinux_hide: hook_site: sel_write_access->security_compute_av_user ret: %d \n", ret);
@@ -312,19 +323,31 @@ static __always_inline bool ksu_hide_match_context(const char *scontext,
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0) && defined(KSU_COMPAT_HAS_SELINUX_STATE)
 static __nocfi int sh_security_context_to_sid_core(struct selinux_state *state, const char *scontext, u32 scontext_len, u32 *sid, u32 def_sid, gfp_t gfp_flags, int force)
 {
-	bool hidden = ksu_hide_match_context(scontext, scontext_len);
-	int ret = ((typeof (sh_security_context_to_sid_core) *)security_context_to_sid_core_fn)(state, scontext, scontext_len, sid, def_sid, gfp_flags, force);
+	void *orig = READ_ONCE(security_context_to_sid_core_fn);
+	int ret;
+
+	if (unlikely(!orig))
+		return -EINVAL;
+	ret = ((typeof (sh_security_context_to_sid_core) *)orig)(state, scontext, scontext_len, sid, def_sid, gfp_flags, force);
 
 	/* Keep the hide guaranteed if a device policy defines the poison name. */
-	return hidden ? -EINVAL : ret;
+	if (!ret && ksu_hide_match_context(scontext, scontext_len))
+		return -EINVAL;
+	return ret;
 }
 #else
 static __nocfi int sh_security_context_to_sid_core(const char *scontext, u32 scontext_len, u32 *sid, u32 def_sid, gfp_t gfp_flags, int force)
 {
-	bool hidden = ksu_hide_match_context(scontext, scontext_len);
-	int ret = ((typeof (sh_security_context_to_sid_core) *)security_context_to_sid_core_fn)(scontext, scontext_len, sid, def_sid, gfp_flags, force);
+	void *orig = READ_ONCE(security_context_to_sid_core_fn);
+	int ret;
 
-	return hidden ? -EINVAL : ret;
+	if (unlikely(!orig))
+		return -EINVAL;
+	ret = ((typeof (sh_security_context_to_sid_core) *)orig)(scontext, scontext_len, sid, def_sid, gfp_flags, force);
+
+	if (!ret && ksu_hide_match_context(scontext, scontext_len))
+		return -EINVAL;
+	return ret;
 }
 #endif
 
@@ -339,31 +362,40 @@ static void *security_context_to_sid_fn __read_mostly = nullptr;
 #define SECURITY_CONTEXT_TO_SID_sstate	struct selinux_state *state, const char *scontext, u32 scontext_len, u32 *sid, gfp_t gfp
 __overloaded static __nocfi int sh_security_context_to_sstate(SECURITY_CONTEXT_TO_SID_sstate)
 {
-	bool hidden = ksu_hide_match_context(scontext, scontext_len);
-	if (unlikely(!security_context_to_sid_fn))
+	void *orig = READ_ONCE(security_context_to_sid_fn);
+	int ret;
+	if (unlikely(!orig))
 		return -EINVAL;
-	int ret = ((typeof(sh_security_context_to_sstate) *)(void *)security_context_to_sid_fn)(state, scontext, scontext_len, sid, gfp);
-	return hidden ? -EINVAL : ret;
+	ret = ((typeof(sh_security_context_to_sstate) *)(void *)orig)(state, scontext, scontext_len, sid, gfp);
+	if (!ret && ksu_hide_match_context(scontext, scontext_len))
+		return -EINVAL;
+	return ret;
 }
 
 #define SECURITY_CONTEXT_TO_SID_gfp	const char *scontext, u32 scontext_len, u32 *sid, gfp_t gfp
 __overloaded static __nocfi int sh_security_context_to_sid_gfp(SECURITY_CONTEXT_TO_SID_gfp)
 {
-	bool hidden = ksu_hide_match_context(scontext, scontext_len);
-	if (unlikely(!security_context_to_sid_fn))
+	void *orig = READ_ONCE(security_context_to_sid_fn);
+	int ret;
+	if (unlikely(!orig))
 		return -EINVAL;
-	int ret = ((typeof(sh_security_context_to_sid_gfp) *)(void *)security_context_to_sid_fn)(scontext, scontext_len, sid, gfp);
-	return hidden ? -EINVAL : ret;
+	ret = ((typeof(sh_security_context_to_sid_gfp) *)(void *)orig)(scontext, scontext_len, sid, gfp);
+	if (!ret && ksu_hide_match_context(scontext, scontext_len))
+		return -EINVAL;
+	return ret;
 }
 
 #define SECURITY_CONTEXT_TO_SID_legacy	const char *scontext, u32 scontext_len, u32 *sid
 __overloaded static __nocfi int sh_security_context_to_sid_legacy(SECURITY_CONTEXT_TO_SID_legacy)
 {
-	bool hidden = ksu_hide_match_context(scontext, scontext_len);
-	if (unlikely(!security_context_to_sid_fn))
+	void *orig = READ_ONCE(security_context_to_sid_fn);
+	int ret;
+	if (unlikely(!orig))
 		return -EINVAL;
-	int ret = ((typeof(sh_security_context_to_sid_legacy) *)(void *)security_context_to_sid_fn)(scontext, scontext_len, sid);
-	return hidden ? -EINVAL : ret;
+	ret = ((typeof(sh_security_context_to_sid_legacy) *)(void *)orig)(scontext, scontext_len, sid);
+	if (!ret && ksu_hide_match_context(scontext, scontext_len))
+		return -EINVAL;
+	return ret;
 }
 
 #define sh_security_context_to_sid_overloaded _Generic(					\

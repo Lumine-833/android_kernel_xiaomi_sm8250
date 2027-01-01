@@ -80,15 +80,16 @@ static int ksu_handle_execveat_init(struct filename *filename, struct user_arg_p
 	if (current->pid == 1)
 		return -EINVAL;
 
-	if (!is_init(get_current_cred()))
+	if (!is_init(current_cred()))
 		return -EINVAL;
 
 	if (unlikely(!strcmp(filename->name, KSUD_PATH))) {
+		struct ksu_sulog_pending_event *pending_sucompat = NULL;
+
 		pr_info("hook_manager: escape to root for init executing ksud: %d\n", current->pid);
-#ifdef CONFIG_KSU_FEATURE_SULOG
-		ksu_sulog_emit(KSU_SULOG_EVENT_SUCOMPAT, NULL, 0, GFP_KERNEL);
-#endif
+		pending_sucompat = ksu_sulog_capture_sucompat_argp(filename->name, argv_user, GFP_KERNEL);
 		ret = escape_to_root_for_init();
+		ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
 		if (ret) {
 			pr_err("escape_to_root_for_init() failed: %d\n", ret);
 			return ret;
@@ -130,6 +131,7 @@ static int ksu_handle_execveat_init(struct filename *filename, struct user_arg_p
 int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
 				 void *argv_user, void *envp_user, int *flags)
 {
+	struct ksu_sulog_pending_event *pending_sucompat = NULL;
 	struct filename *filename;
 	int ret;
 
@@ -150,19 +152,20 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
 	if (likely(memcmp(filename->name, su_path, sizeof(su_path))))
 		return -EINVAL;
 
+	pending_sucompat = ksu_sulog_capture_sucompat_argp(filename->name,
+							  (struct user_arg_ptr *)argv_user,
+							  GFP_KERNEL);
 	ret = escape_with_root_profile();
+	ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
+
+	pr_info("ksu_handle_execveat_sucompat: su->ksud!\n");
+	memcpy_inline(filename->name, ksud_path, sizeof(ksud_path));
+
 	if (ret) {
 		pr_err("escape_with_root_profile() failed: %d\n", ret);
 		return -EINVAL;
 	}
 
-	pr_info("ksu_handle_execveat_sucompat: su->ksud!\n");
-
-#ifdef CONFIG_KSU_FEATURE_SULOG
-	ksu_sulog_emit(KSU_SULOG_EVENT_SUCOMPAT, NULL, 0, GFP_KERNEL);
-#endif
-
-	memcpy_inline(filename->name, ksud_path, sizeof(ksud_path));
 	return 0;
 }
 
@@ -255,14 +258,15 @@ static bool ksu_legacy_has_ksud(void)
 	return found;
 }
 
-static bool ksu_legacy_escape(const char *syscall_name)
+static bool ksu_legacy_escape(const char *syscall_name, struct ksu_sulog_pending_event *pending_sucompat)
 {
+	int ret;
+
 	pr_info("su_compat: %s su found\n", syscall_name);
 
-#ifdef CONFIG_KSU_FEATURE_SULOG
-	ksu_sulog_emit(KSU_SULOG_EVENT_SUCOMPAT, NULL, 0, GFP_KERNEL);
-#endif
-	if (!!escape_with_root_profile())
+	ret = escape_with_root_profile();
+	ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
+	if (ret)
 		return false;
 
 	ksu_install_su_fd(); // ksu#3679
@@ -272,6 +276,8 @@ static bool ksu_legacy_escape(const char *syscall_name)
 /* sys_execve / compat_sys_execve, user filename pointer */
 int ksu_handle_sys_execve(const char __user **filename_user, void *argv, void *envp)
 {
+	struct ksu_sulog_pending_event *pending_sucompat = NULL;
+
 	if (likely(!ksu_su_compat_active()))
 		return 0;
 
@@ -287,7 +293,9 @@ int ksu_handle_sys_execve(const char __user **filename_user, void *argv, void *e
 		return 0;
 
 	write_sulog('x');
-	if (!ksu_legacy_escape("sys_execve"))
+	pending_sucompat = ksu_sulog_capture_sucompat_userptr(NULL, *filename_user,
+							      (void ***)argv);
+	if (!ksu_legacy_escape("sys_execve", pending_sucompat))
 		return 0;
 
 	if (ksu_legacy_has_ksud()) {
@@ -304,6 +312,8 @@ int ksu_handle_sys_execve(const char __user **filename_user, void *argv, void *e
 /* do_execve_common, kernel filename pointer */
 int ksu_legacy_execve_sucompat(const char **filename_ptr, void *argv, void *envp)
 {
+	struct ksu_sulog_pending_event *pending_sucompat = NULL;
+
 	if (likely(!ksu_su_compat_active()))
 		return 0;
 
@@ -327,7 +337,10 @@ int ksu_legacy_execve_sucompat(const char **filename_ptr, void *argv, void *envp
 		return 0;
 
 	write_sulog('x');
-	if (!ksu_legacy_escape("do_execve_common"))
+	pending_sucompat = ksu_sulog_capture_sucompat_argp(*filename_ptr,
+							   (struct user_arg_ptr *)argv,
+							   GFP_KERNEL);
+	if (!ksu_legacy_escape("do_execve_common", pending_sucompat))
 		return 0;
 
 	/*
