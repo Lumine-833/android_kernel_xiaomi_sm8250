@@ -1,8 +1,8 @@
 diff --git a/drivers/kernelsu/feature/selinux_hide.c b/drivers/kernelsu/feature/selinux_hide.c
-index 2ba02ef..513b136 100644
+index d4030b0..a550697 100644
 --- a/drivers/kernelsu/feature/selinux_hide.c
 +++ b/drivers/kernelsu/feature/selinux_hide.c
-@@ -344,7 +344,7 @@ extern struct selinux_state selinux_state;
+@@ -382,7 +382,7 @@ extern struct selinux_state selinux_state;
  static ksu_selinux_status_page_fn ksu_selinux_status_page __read_mostly = nullptr;
  static bool ksu_selinux_status_page_missing __read_mostly = false;
  
@@ -12,7 +12,7 @@ index 2ba02ef..513b136 100644
  	if (!ksu_selinux_status_page) {
  		ksu_selinux_status_page = (ksu_selinux_status_page_fn)
 diff --git a/drivers/kernelsu/feature/selinux_hide_arm64.c b/drivers/kernelsu/feature/selinux_hide_arm64.c
-index e498645..c42f527 100644
+index 028069c..8ea2701 100644
 --- a/drivers/kernelsu/feature/selinux_hide_arm64.c
 +++ b/drivers/kernelsu/feature/selinux_hide_arm64.c
 @@ -39,9 +39,9 @@ static ksu_selinux_status_page_fn sh_selinux_status_page_fn __read_mostly = null
@@ -27,53 +27,53 @@ index e498645..c42f527 100644
  #endif
  {
  	if (unlikely(!ksu_selinux_hide_enabled))
-@@ -182,7 +182,7 @@ static void (*security_compute_av_user_fn)(struct selinux_state *state, u32 ssid
+@@ -186,7 +186,7 @@ static void (*security_compute_av_user_fn)(struct selinux_state *state, u32 ssid
  					   u32 tsid, u16 tclass,
  					   struct av_decision *avd) __read_mostly = nullptr;
  
 -static void sh_security_compute_av_user(struct selinux_state *state, u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
 +static __nocfi void sh_security_compute_av_user(struct selinux_state *state, u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
  {
- 	if (unlikely(!security_compute_av_user_fn))
- 		return;
-@@ -193,7 +193,7 @@ static void sh_security_compute_av_user(struct selinux_state *state, u32 ssid, u
+ 	void (*orig)(struct selinux_state *state, u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd) =
+ 		READ_ONCE(security_compute_av_user_fn);
+@@ -200,7 +200,7 @@ static void sh_security_compute_av_user(struct selinux_state *state, u32 ssid, u
  static void (*security_compute_av_user_fn)(u32 ssid, u32 tsid, u16 tclass,
  					   struct av_decision *avd) __read_mostly = nullptr;
  
 -static void sh_security_compute_av_user(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
 +static __nocfi void sh_security_compute_av_user(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd)
  {
- 	if (unlikely(!security_compute_av_user_fn))
- 		return;
-@@ -337,7 +337,7 @@ static __nocfi int sh_security_context_to_sid_core(const char *scontext, u32 sco
+ 	void (*orig)(u32 ssid, u32 tsid, u16 tclass, struct av_decision *avd) =
+ 		READ_ONCE(security_compute_av_user_fn);
+@@ -360,7 +360,7 @@ static __nocfi int sh_security_context_to_sid_core(const char *scontext, u32 sco
  static void *security_context_to_sid_fn __read_mostly = nullptr;
  
  #define SECURITY_CONTEXT_TO_SID_sstate	struct selinux_state *state, const char *scontext, u32 scontext_len, u32 *sid, gfp_t gfp
 -__overloaded static int sh_security_context_to_sstate(SECURITY_CONTEXT_TO_SID_sstate)
 +__overloaded static __nocfi int sh_security_context_to_sstate(SECURITY_CONTEXT_TO_SID_sstate)
  {
- 	bool hidden = ksu_hide_match_context(scontext, scontext_len);
- 	if (unlikely(!security_context_to_sid_fn))
-@@ -347,7 +347,7 @@ __overloaded static int sh_security_context_to_sstate(SECURITY_CONTEXT_TO_SID_ss
+ 	void *orig = READ_ONCE(security_context_to_sid_fn);
+ 	int ret;
+@@ -373,7 +373,7 @@ __overloaded static int sh_security_context_to_sstate(SECURITY_CONTEXT_TO_SID_ss
  }
  
  #define SECURITY_CONTEXT_TO_SID_gfp	const char *scontext, u32 scontext_len, u32 *sid, gfp_t gfp
 -__overloaded static int sh_security_context_to_sid_gfp(SECURITY_CONTEXT_TO_SID_gfp)
 +__overloaded static __nocfi int sh_security_context_to_sid_gfp(SECURITY_CONTEXT_TO_SID_gfp)
  {
- 	bool hidden = ksu_hide_match_context(scontext, scontext_len);
- 	if (unlikely(!security_context_to_sid_fn))
-@@ -357,7 +357,7 @@ __overloaded static int sh_security_context_to_sid_gfp(SECURITY_CONTEXT_TO_SID_g
+ 	void *orig = READ_ONCE(security_context_to_sid_fn);
+ 	int ret;
+@@ -386,7 +386,7 @@ __overloaded static int sh_security_context_to_sid_gfp(SECURITY_CONTEXT_TO_SID_g
  }
  
  #define SECURITY_CONTEXT_TO_SID_legacy	const char *scontext, u32 scontext_len, u32 *sid
 -__overloaded static int sh_security_context_to_sid_legacy(SECURITY_CONTEXT_TO_SID_legacy)
 +__overloaded static __nocfi int sh_security_context_to_sid_legacy(SECURITY_CONTEXT_TO_SID_legacy)
  {
- 	bool hidden = ksu_hide_match_context(scontext, scontext_len);
- 	if (unlikely(!security_context_to_sid_fn))
+ 	void *orig = READ_ONCE(security_context_to_sid_fn);
+ 	int ret;
 diff --git a/drivers/kernelsu/selinux/rules.c b/drivers/kernelsu/selinux/rules.c
-index e625226..b1271f4 100644
+index 0ab4952..f55283d 100644
 --- a/drivers/kernelsu/selinux/rules.c
 +++ b/drivers/kernelsu/selinux/rules.c
 @@ -239,7 +239,7 @@ static void ksu_resolve_fastpath(void)
